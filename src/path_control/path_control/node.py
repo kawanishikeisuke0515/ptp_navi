@@ -9,6 +9,7 @@ from rclpy.clock import Clock, ClockType
 from rcl_interfaces.msg import ParameterDescriptor
 from geometry_msgs.msg import PoseStamped, Twist
 from std_msgs.msg import Bool, String
+from lidar_obstacle_interfaces.msg import ObstacleGroupArray
 from .core import Config, Controller
 
 
@@ -19,13 +20,15 @@ class PathControl(Node):
         parameters.update(goal_x=float('nan'), goal_y=float('nan'),
                           pose_topic='/uwb/robot_pose', command_topic='/rov_cmd_vel',
                           status_topic='/path_control/status', world_frame_id='world',
-                          obstacle_topic='/lidar/obstacle_detected')
+                          obstacle_topic='/lidar/obstacle_detected',
+                          obstacle_groups_topic='/lidar/obstacle_groups')
         for key, value in parameters.items():
             self.declare_parameter(key, value, ParameterDescriptor(read_only=True))
         values = {key: self.get_parameter(key).value for key in parameters}
-        for key in ('pose_topic', 'command_topic', 'status_topic', 'world_frame_id', 'obstacle_topic'):
+        for key in ('pose_topic', 'command_topic', 'status_topic', 'world_frame_id', 'obstacle_topic', 'obstacle_groups_topic'):
             if not values[key].strip():
                 raise ValueError(f'{key} must not be empty')
+        self.obstacle_groups_frame = None
         self.world_frame = values['world_frame_id']
         config = Config(**{f.name: values[f.name] for f in fields(Config)})
         self.control = Controller(config, self.now())
@@ -33,6 +36,8 @@ class PathControl(Node):
         self.status_pub = self.create_publisher(String, values['status_topic'], 10)
         self.create_subscription(PoseStamped, values['pose_topic'], self.receive, 10)
         self.create_subscription(Bool, values['obstacle_topic'], self.receive_obstacle, 1)
+        self.create_subscription(ObstacleGroupArray, values['obstacle_groups_topic'],
+                                 self.receive_obstacle_groups, 10)
         self.create_timer(1.0 / config.control_rate_hz, self.update,
                           clock=Clock(clock_type=ClockType.STEADY_TIME))
         self.get_logger().info('Path control ready: automatically starts after initialization')
@@ -62,6 +67,18 @@ class PathControl(Node):
 
     def receive_obstacle(self, msg):
         self.control.receive_obstacle(msg.data, self.now())
+        if self.control.state != 'DRIVE':
+            self.command_pub.publish(Twist())
+
+    def receive_obstacle_groups(self, msg):
+        if not msg.header.frame_id or (self.obstacle_groups_frame is not None and
+                                      msg.header.frame_id != self.obstacle_groups_frame):
+            self.control.reject_obstacle_groups('obstacle_groups_frame_mismatch')
+        else:
+            self.obstacle_groups_frame = msg.header.frame_id
+            self.control.receive_obstacle_groups(
+                [(g.distance_m, g.angle_rad) for g in msg.groups],
+                msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9, self.now())
         if self.control.state != 'DRIVE':
             self.command_pub.publish(Twist())
 

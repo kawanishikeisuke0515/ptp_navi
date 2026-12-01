@@ -56,13 +56,33 @@ COMPLETE後は停止を維持し、別の目標で走行する場合は設定変
 | 方向 | 名前 | 型 | 内容 |
 | --- | --- | --- | --- |
 | 入力 | `/uwb/robot_pose` | geometry_msgs/PoseStamped | 車体中心位置・姿勢 |
-| 入力 | `/lidar/obstacle_detected` | std_msgs/Bool | 周期配信する障害物検知（trueで停止） |
+| 入力 | `/lidar/obstacle_groups` | lidar_obstacle_interfaces/ObstacleGroupArray | 最近点の距離・角度による回避 |
+| 入力 | `/lidar/obstacle_detected` | std_msgs/Bool | 周期配信する障害物検知（LiDAR距離10 cm以下でtrue、停止） |
 | 出力 | `/rov_cmd_vel` | geometry_msgs/Twist | 20 Hz、停止・異常遷移時は追加の即時ゼロ指令 |
 | 出力 | `/path_control/status` | std_msgs/String | 20 HzのJSON（state, reason, error, init_samples, start, goal） |
 
 入力は有限値、単位Quaternion（ノルム誤差0.01以内）、指定frame_id、単調増加かつ未来でないstampを要求する。
 受信停止とstampの古さをともに監視する。統合Poseのため位置・姿勢timeoutの小さい方を適用する。
 パラメーターはすべて起動時固定。状態通知のerror=falseとINITへの遷移が異常解除を表す。
+
+## 障害物回避
+
+`/lidar/obstacle_groups` の最近点から `K/r^n` の斥力を作り、既存座標変換後の経路速度へ加算する。
+既定値は `obstacle_repulsion_gain: 0.05`、`obstacle_repulsion_exponent: 2.0`。
+斥力単独の上限は設けず、合成速度に `max_linear_speed_m_s` を適用する。
+回避対象がある間は最低速度へ引き上げない。空配列を受信したら斥力をゼロにする。
+回避情報は最初の受信から監視し、以後0.6秒以上古い場合や不正値ではERRORで停止する。
+距離はLiDAR原点、正面0 rad、反時計回りが正を前提とする。
+
+回避用 `lidar_obstacle_group` と停止用 `lidar_obstacle_detector` は別途起動する。
+現在のlaunchはこれらのノードを起動しない。
+
+```bash
+colcon build --symlink-install --packages-up-to path_control lidar_obstacle_group lidar_obstacle_detector
+source install/setup.bash
+ros2 run lidar_obstacle_group obstacle_group
+ros2 run lidar_obstacle_detector obstacle_detector --ros-args -p obstacle_stop_distance_m:=0.10
+```
 
 ## 障害物による一時停止
 

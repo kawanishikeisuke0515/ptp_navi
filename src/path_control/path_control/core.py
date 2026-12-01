@@ -19,6 +19,9 @@ class Config:
     heading_timeout_sec: float = 0.6
     init_sample_count: int = 10
     goal_tolerance_m: float = 0.1
+    obstacle_repulsion_gain: float = 0.05
+    obstacle_repulsion_exponent: float = 2.0
+    obstacle_groups_timeout_sec: float = 0.6
     obstacle_clear_sec: float = 1.0
     obstacle_timeout_sec: float = 0.6
 
@@ -35,7 +38,7 @@ class Config:
             raise ValueError('minimum speed exceeds maximum')
 
 
-def track(a, goal, pose, c):
+def track(a, goal, pose, c, obstacle=None):
     dx, dy = goal[0] - a[0], goal[1] - a[1]
     length = math.hypot(dx, dy)
     if length < 1e-9:
@@ -47,16 +50,25 @@ def track(a, goal, pose, c):
     speed = c.path_speed_m_s if remaining >= 0 else -c.path_speed_m_s
     vx = speed * tx + c.cross_track_gain * cross * ty
     vy = speed * ty - c.cross_track_gain * cross * tx
+    # Preserve the existing command coordinate convention.
+    vx, vy = (math.cos(yaw) * vx + math.sin(yaw) * vy,
+              math.sin(yaw) * vx - math.cos(yaw) * vy)
+    if obstacle is not None:
+        distance, angle = obstacle
+        force = c.obstacle_repulsion_gain / distance ** c.obstacle_repulsion_exponent
+        vx -= force * math.cos(angle)
+        vy += force * math.sin(angle)
     size = math.hypot(vx, vy)
     if size:
-        scale = min(c.max_linear_speed_m_s, max(c.min_linear_speed_m_s, size)) / size
+        # No minimum-speed boost while an obstacle is contributing repulsion.
+        minimum = c.min_linear_speed_m_s if obstacle is None else 0.
+        scale = min(c.max_linear_speed_m_s, max(minimum, size)) / size
         vx, vy = vx * scale, vy * scale
     error = math.atan2(math.sin(math.atan2(dy, dx) - yaw),
                        math.cos(math.atan2(dy, dx) - yaw))
     omega = max(-c.max_angular_speed_rad_s,
                 min(c.max_angular_speed_rad_s, c.heading_gain * error))
-    return (math.cos(yaw) * vx + math.sin(yaw) * vy,
-            math.sin(yaw) * vx - math.cos(yaw) * vy, omega)
+    return vx, vy, omega
 
 
 class Controller:
@@ -71,6 +83,10 @@ class Controller:
         self.stamp = None
         self.received = None
         self.last_now = now
+        self.nearest_obstacle = None
+        self.groups_received = None
+        self.groups_stamp = None
+        self.groups_error = None
         self.obstacle_detected = False
         self.obstacle_received = None
         self.obstacle_clear_started = None
@@ -97,6 +113,13 @@ class Controller:
         if event == 'timer' and self.received is not None and (
                 now - self.received >= self.timeout or now - self.stamp >= self.timeout):
             return 'ERROR', 'pose_timeout'
+
+        if self.groups_error is not None:
+            return 'ERROR', self.groups_error
+        if (now is not None and self.groups_received is not None and
+                (now - self.groups_received >= self.c.obstacle_groups_timeout_sec or
+                 now - self.groups_stamp >= self.c.obstacle_groups_timeout_sec)):
+            return 'ERROR', 'obstacle_groups_timeout'
 
         # Monitoring begins with the first obstacle message. Once started,
         # missing messages block motion just like an active detection.
@@ -172,6 +195,9 @@ class Controller:
             self.stamp = None
             self.received = None
             self.obstacle_received = None
+            self.groups_received = None
+            self.groups_stamp = None
+            self.nearest_obstacle = None
             self.obstacle_detected = True
             self.obstacle_clear_started = None
         self.last_now = now
@@ -180,7 +206,7 @@ class Controller:
         self._clock(now)
         self._transition_to(*self._next_state('timer', now), now=now)
         if self.state == 'DRIVE':
-            return track(self.a, (self.c.goal_x, self.c.goal_y), self.pose, self.c)
+            return track(self.a, (self.c.goal_x, self.c.goal_y), self.pose, self.c, self.nearest_obstacle)
         return (0., 0., 0.)
 
     def receive(self, x, y, yaw, stamp, now):
@@ -218,3 +244,26 @@ class Controller:
         self.obstacle_detected = detected
         self.obstacle_received = now
         self._transition_to(*self._next_state('obstacle', now), now=now)
+
+    def receive_obstacle_groups(self, groups, stamp, now):
+        """Validate the complete scan result and replace, rather than retain, repulsion."""
+        self.tick(now)
+        if self.state == 'COMPLETE':
+            return
+        if (not math.isfinite(stamp) or stamp > now or
+                now - stamp >= self.c.obstacle_groups_timeout_sec or
+                (self.groups_stamp is not None and stamp <= self.groups_stamp)):
+            self.reject_obstacle_groups('obstacle_groups_timestamp')
+            return
+        if any(not math.isfinite(r) or r <= 0 or not math.isfinite(a) for r, a in groups):
+            self.reject_obstacle_groups('invalid_obstacle_group')
+            return
+        self.groups_error = None
+        self.nearest_obstacle = min(groups, default=None, key=lambda g: g[0])
+        self.groups_received, self.groups_stamp = now, stamp
+
+    def reject_obstacle_groups(self, reason):
+        """Require a valid group message before pose-driven recovery can resume motion."""
+        if self.state != 'COMPLETE':
+            self.groups_error = reason
+            self.fail(reason)

@@ -1,10 +1,10 @@
 # Path Control 全体仕様
 
-2026-11-20｜改訂実装仕様・実機未検証
+2026-12-01 改訂
 
-添付の「直線 Path Control 仕様書」ドラフトv1.0を基に、採用済みの制御周期・回転速度上限・初期化タイムアウトと、deadmanを使用しない構成を反映した。ファイル名は既存リンクを維持するため従来のままとする。未決定事項は末尾にまとめる。
-
-今回の改訂では `GOAL_CHECK` を廃止し、`DRIVE` の新規有効位置1回で到着を判定する。`goal_hold_sec` と保持時間の管理も廃止する。本文は変更後の仕様を示す。コード・設定・テストに本改訂を反映済み。
+直線経路追従と、ポテンシャル法による障害物回避の仕様をまとめる。
+経路追従・Boolによる一時停止に、斥力の加算とBool検出条件の10 cm化を実装済み。実機動作は未検証。
+設定値は `config/path_control.yaml` を基準とし、コード内の既定値とは区別する。
 
 ## 1. 目的とシステム構成
 
@@ -33,11 +33,13 @@ ZED → zed_heading_publisher → /zed/heading   │
 
 ## 2. 座標系と入出力
 
-ワールド座標の+x方向を姿勢角0、反時計回りを正とする。車体座標は前方+x、左方向+y、反時計回りの回転+z。位置と終点は同じUWBワールド座標系で表し、単位はm、姿勢角はrad。
+ワールド座標の+x方向を姿勢角0、反時計回りを正とする。出力座標変換は現行の `core.py` を維持する。実機での指令Yの正方向は確認事項とする。回転は反時計回りを正とする。位置と終点は同じUWBワールド座標系で表し、単位はm、姿勢角はrad。
 
 | 方向 | トピック・設定 | 型・内容 |
 | --- | --- | --- |
 | 入力 | `/uwb/robot_pose` | `geometry_msgs/PoseStamped`。補正済み車体中心位置PとQuaternion姿勢。実効約5 Hz |
+| 入力 | `/lidar/obstacle_groups` | `lidar_obstacle_interfaces/ObstacleGroupArray`。最近点の距離・角度。回避用 |
+| 入力 | `/lidar/obstacle_detected` | `std_msgs/Bool`。接近停止用。trueで停止 |
 | 設定 | 終点B = (goal_x, goal_y) | 同じワールド座標系の終点[m]。YAMLファイルのROSパラメーター `goal_x`・`goal_y` で起動時に指定する |
 | 算出 | 始点A | 起動・復帰後の新規有効車体中心位置10個の平均。走行中固定 |
 | 出力 | `/rov_cmd_vel` | `geometry_msgs/Twist`。linear.x/y [m/s]、angular.z [rad/s]。20 Hz |
@@ -66,20 +68,27 @@ path_control:
 
 ## 3. 採用パラメーター
 
-| 項目 | パラメーター名案 | 初期値 |
+| 項目 | パラメーター名 | 現行YAML設定または初期値 |
 | --- | --- | --- |
 | 制御周期 | `control_rate_hz` | 20 Hz（50 ms周期） |
-| 通常の経路方向速度 | `path_speed_m_s` | 0.3 m/s。通過後は−0.3 m/s |
-| 並進速度の下限 | `min_linear_speed_m_s` | 0.05 m/s。移動中のみ |
-| 並進速度の上限 | `max_linear_speed_m_s` | 0.5 m/s |
-| 横ずれ補正ゲイン | `cross_track_gain` | 1.0 [1/s] |
-| 角度補正ゲイン | `heading_gain` | 1.0 [1/s] |
-| 回転速度上限 | `max_angular_speed_rad_s` | 0.3 rad/s（±0.3に制限） |
+| 通常の経路方向速度 | `path_speed_m_s` | 0.2 m/s。通過後は−0.2 m/s |
+| 並進速度の下限 | `min_linear_speed_m_s` | 0.05 m/s。現行の移動中に適用。回避中は引き上げない設計 |
+| 並進速度の上限 | `max_linear_speed_m_s` | 0.2 m/s |
+| 横ずれ補正ゲイン | `cross_track_gain` | 0.5 [1/s] |
+| 角度補正ゲイン | `heading_gain` | 2.0 [1/s] |
+| 回転速度上限 | `max_angular_speed_rad_s` | 0.4 rad/s（±0.4に制限） |
 | 初期化タイムアウト | `init_timeout_sec` | 10.0秒 |
 | 位置の更新停止判定 | `position_timeout_sec` | 0.6秒 |
 | 姿勢の更新停止判定 | `heading_timeout_sec` | 0.6秒 |
 | 始点の平均サンプル数 | `init_sample_count` | 10個 |
-| 到着許容距離 | `goal_tolerance_m` | 0.10 m |
+| 到着許容距離 | `goal_tolerance_m` | 0.15 m |
+| Bool解除待ち時間 | `obstacle_clear_sec` | 1.0秒 |
+| 回避情報受信タイムアウト | `obstacle_groups_timeout_sec` | 0.6秒 |
+| Bool受信タイムアウト | `obstacle_timeout_sec` | 0.6秒 |
+| 回避用トピック | `obstacle_groups_topic` | `/lidar/obstacle_groups` |
+| 斥力ゲイン | `obstacle_repulsion_gain` | 0.05 |
+| 斥力の指数 | `obstacle_repulsion_exponent` | 2.0 |
+| Bool検出ノードの停止距離 | `obstacle_stop_distance_m` | 0.10 m（Bool検出ノードのパラメーター） |
 
 上記の名称を使用する。`goal_hold_sec` は設定項目から削除する。終点近傍での減速、加速度制限、Path Control独自の車輪RPM制限は設けない。下位の `locomotion_core_rpm` による車輪RPM上限制限は引き続き適用される。
 
@@ -107,8 +116,8 @@ t = (B − A) / L = (t_x, t_y)
 n = (−t_y, t_x)
 d_remaining = (B − P) · t
 
-許容範囲外かつ d_remaining ≥ 0：v_forward = +0.3 m/s
-許容範囲外かつ d_remaining < 0：v_forward = −0.3 m/s
+許容範囲外かつ d_remaining ≥ 0：v_forward = +0.2 m/s
+許容範囲外かつ d_remaining < 0：v_forward = −0.2 m/s
 v_path = v_forward · t
 ```
 
@@ -120,21 +129,21 @@ tは経路の進行方向、nは経路の左向き単位ベクトル。終点通
 e_CT = (P − A) · n
 v_CT = −K_CT · e_CT · n
 v_world = v_path + v_CT
-K_CT = 1.0 [1/s]
+K_CT = 0.5 [1/s]
 ```
 
 経路左側のずれを正とする。正なら右向き、負なら左向きに補正する。
 
-### 5.3 並進速度制限と車体座標変換
+### 5.3 現行の並進速度制限と座標変換
 
 ```text
 s = norm(v_world)
 移動中かつ s > 0：
-    v_world = v_world · clamp(s, 0.05, 0.5) / s
+    v_world = v_world · clamp(s, 0.05, 0.2) / s
 s = 0 の場合：v_world = (0, 0)
 
 linear.x =  cos(theta) · v_world.x + sin(theta) · v_world.y
-linear.y = −sin(theta) · v_world.x + cos(theta) · v_world.y
+linear.y = sin(theta) · v_world.x − cos(theta) · v_world.y
 ```
 
 合成速度の方向を維持して大きさを制限する。停止状態では最低速度を適用しない。回転変換で速度の大きさは変わらない。
@@ -144,11 +153,108 @@ linear.y = −sin(theta) · v_world.x + cos(theta) · v_world.y
 ```text
 theta_AB = atan2(B.y − A.y, B.x − A.x)
 e_theta = atan2(sin(theta_AB − theta), cos(theta_AB − theta))
-angular.z = clamp(K_theta · e_theta, −0.3, +0.3)
-K_theta = 1.0 [1/s]
+angular.z = clamp(K_theta · e_theta, −0.4, +0.4)
+K_theta = 2.0 [1/s]
 ```
 
 短い方向に回転する。横ずれ補正中も車体方向はA→Bのままとし、移動方向だけが斜めになる。
+
+### 5.5 障害物回避の入力と未検出時の動作
+
+- トピック：`/lidar/obstacle_groups`
+- 型：`lidar_obstacle_interfaces/msg/ObstacleGroupArray`
+- `header`：元のLaserScanの計測時刻・座標系
+- `groups[].distance_m`：グループ内の最近点までの距離 [m]
+- `groups[].angle_rad`：その最近点のLiDAR座標での角度 [rad]
+
+現行検出ノードは距離昇順で最大3グループの最近点を配信する。本実装では受信側でも距離最小の点を選択する。
+空配列は障害物なしとして斥力をゼロにし、前回の斥力を残さない。未受信・受信途絶は空配列とは区別する。
+回避情報の監視は最初の受信から開始し、未受信では従来の経路追従を行う。
+監視開始後は、受信後経過時間または計測時刻の古さが `obstacle_groups_timeout_sec` 以上なら
+`obstacle_groups_timeout` でERRORとする。未来・重複・逆順の計測時刻、非有限値、正でない距離もERRORとする。
+frame_idは空でないことを要求し、初回の値から変わった場合はERRORとする。
+取り付け軸は本書のLiDAR角度規約と一致させる。
+正常な回避情報と新しい正常Poseが揃った後、既存のINITによる始点再取得を経て復帰する。
+回避情報を受信するだけでは、Pose異常を解除しない。
+
+現行の検出距離範囲は0.1～1.0 mであり、範囲外の障害物は配信されない。
+停止は別のBool検出ノードがLaserScanから直接判定するため、グループ検出の
+0.1 m未満の除外や最小点数条件に依存しない。
+
+### 5.6 斥力の式
+
+初期検討ではrを受信したLiDAR最近点距離 `distance_m` とする。
+これは車体表面からの隙間ではない。車体半径や安全余裕を引いた距離に変更する場合は、
+Kと釣り合う距離を改めて調整する。
+
+```text
+f(r) = K / rⁿ
+u_away_lidar = (-cos(α), -sin(α))
+v_rep_lidar = f(r) u_away_lidar
+```
+
+nの初期値は2、Kの初期値は0.05とする。
+パラメータ名は `obstacle_repulsion_exponent` と `obstacle_repulsion_gain` とし、
+両方とも起動時に設定可能とする。既存パラメータと同様、動作中の変更は対象外とする。
+両値は有限かつ正とする。Kの単位はmⁿ⁺¹/sであり、指数を変える場合はKも再調整する。
+
+αは `angle_rad`。斥力成分単独の上限は設けず、合成後の並進速度に上限を適用する。
+有限かつ正のr、有限のαのみを計算に用いる。不正入力時は5.5節の入力検証と停止・復帰条件を適用する。
+
+K=0.05の場合：
+
+| r [m] | 斥力K/r² [m/s] |
+| --- | --- |
+| 1.0 | 0.050 |
+| 0.7 | 0.102 |
+| 0.5 | 0.200 |
+| 0.3 | 0.556 |
+
+障害物が真正面かつ横ずれゼロの場合、r=0.5 mで前進0.2 m/sと斥力が釣り合う。
+r=0.3 mでは合成速度が約−0.356 m/sとなり、現行の合成速度上限0.2 m/sを適用すると
+後退0.2 m/sの指令となる。
+横ずれ復帰成分がある場合や、障害物が斜めにある場合はこの釣り合いとは異なる。
+
+### 5.7 斥力の座標変換と合成速度制限
+
+世界座標の経路速度は、現行の `core.py` の変換を維持して出力指令座標に変換する。
+
+```text
+T(ψ) = [[cosψ,  sinψ],
+        [sinψ, -cosψ]]
+v_path_cmd = T(ψ) v_path_world
+```
+
+斥力も現行の出力指令座標にそろえてから加算する。
+
+LiDAR原点からの距離・方向で斥力を求める。ロボット正面がLiDAR角度0 radであるため、取り付けヨー角βは0とする。
+角度は上から見て反時計回りが正（左側が正）、時計回りが負（右側が負）である。
+この角度規約での加算式は次となる：
+
+```text
+v_rep_cmd = (-f(r) cosα, +f(r) sinα)
+v_raw_cmd = v_path_cmd + v_rep_cmd
+```
+
+取り付けヨー角の補正と角度符号の反転は不要とする。
+左側の障害物（α > 0）に対する斥力は、現行変換に合わせて指令Yを正とする。
+
+処理順序は次とする。
+
+1. 速度制限前の前進・横ずれ復帰成分を求める。
+2. 現行の変換で出力指令座標に変換する。
+3. 同じ座標にそろえた最近点の斥力を加算する。
+4. 合成ベクトル全体の大きさを最大並進速度で制限する。
+5. 並進指令と既存の姿勢制御による角速度を出力する。
+
+```text
+v_cmd = v_raw_cmd                                      if ||v_raw_cmd|| <= v_max
+v_cmd = v_max * v_raw_cmd / ||v_raw_cmd||               otherwise
+```
+
+回避対象がある場合は、合成後に上限のみを適用する。対象がない場合は従来の速度上下限を適用する。
+合成速度を最低速度まで引き上げると減速・釣り合いを妨げるため、回避中は引き上げない方針とする。
+姿勢制御は従来どおり経路方向への追従を維持する。
 
 ## 6. 到着判定
 
@@ -156,7 +262,7 @@ DRIVEで新しい有効Poseを受信するたびに、車体中心位置Pと終�
 
 ```text
 d_goal = norm(B − P)
-d_goal ≤ goal_tolerance_m（既定0.10 m） → COMPLETE
+d_goal ≤ goal_tolerance_m（現行設定0.15 m） → COMPLETE
 ```
 
 範囲内の位置を1回受信した時点で到着とする。保持時間、連続サンプル数、姿勢角、実速度は完了条件に含めない。制御タイマーで同じ位置を再評価して到着を成立させることはしない。INITのサンプル収集完了時とPAUSE中も、新しい有効位置に同じ到着条件を適用する。
@@ -172,6 +278,30 @@ COMPLETEへの遷移時は、受信コールバックで並進・回転ともゼ
 障害物情報の監視は最初の受信から開始する。検知true、監視開始後の受信途絶、解除待ち中は走行を制限する。到着範囲外のDRIVEはPAUSEへ遷移し、INITではサンプル収集完了後も走行を開始しない。PAUSE中は始点Aと終点Bを保持し、新規有効位置による到着判定を続ける。
 
 falseが `obstacle_clear_sec`（既定1秒）継続し、新しいfalseを受信した時点で、到着範囲外ならDRIVEへ復帰する。途中のtrue、または `obstacle_timeout_sec`（既定0.6秒）以上の受信間隔で解除待ち時間をリセットする。復帰時にも最新の有効位置が到着範囲内ならCOMPLETEとする。位置入力異常はERRORを優先する。COMPLETE後は障害物情報によって状態を変更しない。
+
+### 6.2 独立したBoolによる接近停止
+
+障害物回避と接近停止は独立した機能として構成する。
+
+| 機能 | 入力と処理 | Pathコントローラでの扱い |
+| --- | --- | --- |
+| 回避 | グループ検出ノードが距離・角度を配信 | 最近点の斥力を経路速度に加算 |
+| 接近停止 | Bool検出ノードがLaserScanから10 cm以内を判定 | trueでPAUSEに入り、全速度をゼロにする |
+
+既存の `lidar_obstacle_detector` と `/lidar/obstacle_detected` を停止用に維持する。
+LiDAR原点からの有効な計測距離rが0.10 m以下の点を1点以上検出した場合にtrue、
+検出しない場合にfalseを周期配信する。グループ化や回避対象の選択結果には依存しない。
+LaserScanの有効計測範囲外や無効値は、有効な近距離検出として扱わない。
+
+停止距離はBool検出ノードの起動時パラメータ `obstacle_stop_distance_m` とし、
+初期値は0.10 m、有限かつ正とする。Pathコントローラの回避計算には停止距離判定を追加しない。
+Bool検出ノードは計測距離rを用いて、全方向の有効な点を判定する。
+
+Boolがtrueの間は、斥力の有無にかかわらず停止を優先する。
+停止・復帰は既存の状態遷移を維持し、falseが `obstacle_clear_sec`（現行1.0秒）継続した後、
+新しいfalseの受信時に復帰する。Bool受信途絶は `obstacle_timeout_sec`（現行0.6秒）でPAUSEとする。
+既存どおりBool監視は最初の受信から開始する。
+位置情報異常時の停止と到着時の停止も、回避速度より優先する。
 
 ## 7. 入力異常と復帰
 
@@ -199,7 +329,7 @@ falseが `obstacle_clear_sec`（既定1秒）継続し、新しいfalseを受信
 
 制御演算とTwist配信は20 Hz、位置情報は実効5 Hz。新規入力の間は最後の有効値を保持するが、更新停止判定を継続する。更新レートを上げても位置計測そのものは増えない。
 
-既存UWB位置推定は5点移動平均を使用する。5 Hzでは定常的な遅れが約0.4秒あり、0.3 m/s走行時に約0.12 mに相当する。平均位置には最新入力の時刻が付くため、この遅れは単純なstamp鮮度判定で検出できない。現在の方位との組み合わせによる時間的なずれも実機で評価する。
+既存UWB位置推定は5点移動平均を使用する。5 Hzでは定常的な遅れが約0.4秒あり、0.2 m/s走行時に約0.08 mに相当する。平均位置には最新入力の時刻が付くため、この遅れは単純なstamp鮮度判定で検出できない。現在の方位との組み合わせによる時間的なずれも実機で評価する。
 
 `uwb_robot_pose_publisher` の既存入力タイムアウト0.5秒、方位時刻差上限0.1秒、方位待機上限0.1秒は変更していない。Path Controlの0.6秒はその出力を監視する別の制限であり、センサー異常から車輪停止までの総時間を意味しない。
 
@@ -209,8 +339,15 @@ falseが `obstacle_clear_sec`（既定1秒）継続し、新しいfalseを受信
 
 - UWB軸とZED方位の整合、校正時の基準方向、π/2補正の実機確認。
 - 5点移動平均の遅延に対する扱い。到着判定のヒステリシス等は実機評価後に検討する。
-- 実停止の確認方法、LiDARによる回避制御との連携。停止・到着の優先順位は6章のとおり。
+- 実停止の確認方法。停止・到着の優先順位は6章のとおり。
 - 走行時間上限・進捗停滞の検知は将来検討とし、今回は追加しない。
+
+- 実機の指令Y方向と、斥力を加算した際の左右の動作。
+
+- 影響距離の有無。現行案のK/r²は検出範囲内の全距離で働き、1.0 mでもゼロにならない。
+  検出範囲の境界では斥力が切り替わる。
+- 最近点の切り替えで方向が急変する場合のヒステリシスや平滑化。
+- 正面で前進と斥力が釣り合う場合の回り込み。基本式だけでは自動的な回り込みを保証しない。
 
 ## 11. 検証計画
 
@@ -221,12 +358,24 @@ falseが `obstacle_clear_sec`（既定1秒）継続し、新しいfalseを受信
 5. 実機で方位基準と左右・回転符号を確認し、低速で各制御成分を個別評価する。
 6. 合成走行で位置、姿勢、e_CT、e_theta、速度指令、状態、入力時刻を記録し、停止距離と1回判定による到着位置を評価する。
 
+### 11.1 障害物回避と接近停止の検証
+
+- Bool検出ノードが有効な距離0.10 m以下でtrueを配信し、全速度がゼロになる。
+- 回避用のグループ配信が空でも、Boolがtrueなら停止する。
+- Boolがfalseの継続による復帰と、Bool受信途絶による停止を維持する。
+- 障害物なしで従来の経路追従を維持する。
+- 正面・左・右の障害物に対して、斥力がそれぞれ後方・右・左を向くことを実機で確認する。
+- 正面0.5 m、K=0.05、横ずれゼロで並進速度がゼロになる。
+- 斥力はK/r²で計算され、近距離でも最終指令は合成速度上限を超えない。
+- 障害物を通過して斥力がなくなると、横ずれ復帰成分で経路に戻る。
+- 最近点の切り替え、空配列、受信途絶、既存の停止入力を区別して動作する。
+
 元資料はユーザー提供の `path_control_spec.html`（ドラフトv1.0）。本書は設計の整理であり、ノードや実機動作を実装・検証したことを示すものではない。
 
 ## 12. 実装時の確定事項
 
 - 統合Poseのみ購読し、元センサーの異常原因の分類は行わない。新しい正常Poseの受信でERRORを解除し、そのサンプルからINITの平均を再取得する。
-- 状態通知はJSON文字列。state、reason、error、init_samples、start、goalを20 Hzで配信する。reasonはpose_timeout、init_timeout、nonfinite_pose、pose_timestamp、duplicate_or_reversed_stamp、frame_mismatch、invalid_quaternion、clock_backwards、degenerate_path。解除時は空文字列。
+- 状態通知はJSON文字列。state、reason、error、init_samples、start、goalを20 Hzで配信する。reasonはpose_timeout、init_timeout、nonfinite_pose、pose_timestamp、duplicate_or_reversed_stamp、frame_mismatch、invalid_quaternion、clock_backwards、degenerate_path、obstacle_groups_timeout、obstacle_groups_timestamp、invalid_obstacle_group、obstacle_groups_frame_mismatch。解除時は空文字列。
 - 非ゼロの速度指令は20 Hz。停止状態への入力遷移時はゼロ指令を即時追加配信する。
 - 終点パラメーターの初期値は未設定扱いとし、YAMLにgoal_x・goal_y両方が必要。全パラメーターをread-onlyとする。
 - 経路長が1e-9 m未満なのに移動が必要になった場合はdegenerate_pathで停止する。

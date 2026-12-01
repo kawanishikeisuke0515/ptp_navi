@@ -15,10 +15,10 @@ def test_tracking_geometry_limits_and_overshoot():
     c = Config(2., 0.)
     assert track((0, 0), (2, 0), (0, 0, 0), c) == pytest.approx((.3, 0, 0))
     vx, vy, omega = track((0, 0), (2, 0), (0, 2, 0), c)
-    assert vx > 0 and vy < 0 and math.hypot(vx, vy) == pytest.approx(.5)
+    assert vx > 0 and vy > 0 and math.hypot(vx, vy) == pytest.approx(.5)
     assert track((0, 0), (2, 0), (2.2, 0, 0), c)[0] == pytest.approx(-.3)
     vx, vy, omega = track((0, 0), (2, 0), (0, 0, math.pi/2), c)
-    assert (vx, vy, omega) == pytest.approx((0, -.3, -.3))
+    assert (vx, vy, omega) == pytest.approx((0, .3, -.3))
     c = Config(-2., -.01)
     assert track((0, 0), (-2, -.01), (0, 0, math.pi-.01), c)[2] > 0
     c = Config(2., 0., path_speed_m_s=.01)
@@ -230,3 +230,78 @@ def test_invalid_config(kwargs):
     params.update(kwargs)
     with pytest.raises(ValueError):
         Config(**params)
+
+
+@pytest.mark.parametrize('angle, sign', [(math.pi/2, 1), (-math.pi/2, -1)])
+def test_repulsion_command_coordinates_and_final_limit(angle, sign):
+    config = Config(2., 0., path_speed_m_s=.2, max_linear_speed_m_s=.2)
+    vx, vy, _ = track((0, 0), (2, 0), (0, 0, 0), config, (.3, angle))
+    assert vy * sign > 0
+    assert math.hypot(vx, vy) == pytest.approx(.2)
+
+
+def test_repulsion_balance_slowdown_and_unbounded_force_before_final_limit():
+    config = Config(2., 0., path_speed_m_s=.2, max_linear_speed_m_s=.2)
+    assert track((0, 0), (2, 0), (0, 0, 0), config, (.5, 0))[0] == pytest.approx(0., abs=1e-12)
+    r = math.sqrt(.05 / .19)
+    assert track((0, 0), (2, 0), (0, 0, 0), config, (r, 0))[0] == pytest.approx(.01)
+    assert track((0, 0), (2, 0), (0, 0, 0), config, (.3, 0))[0] == pytest.approx(-.2)
+
+
+def test_nearest_group_empty_result_and_independent_bool_stop():
+    c = ready(path_speed_m_s=.2, max_linear_speed_m_s=.2)
+    c.receive_obstacle_groups([(.7, 1.), (.5, 0.)], .21, .21)
+    assert c.tick(.22)[0] == pytest.approx(0., abs=1e-12)
+    c.receive_obstacle_groups([], .23, .23)
+    assert c.tick(.24)[0] == pytest.approx(.2)
+    c.receive_obstacle(True, .25)
+    c.receive_obstacle_groups([], .26, .26)
+    assert c.state == 'PAUSE' and c.tick(.27) == (0., 0., 0.)
+
+
+def test_group_timeout_including_empty_messages_and_recovery():
+    c = ready()
+    c.receive_obstacle_groups([], .21, .21)
+    for t in (.4, .6, .8):
+        c.receive(0., 0., 0., t, t)
+    assert c.tick(.82) == (0., 0., 0.)
+    assert c.reason == 'obstacle_groups_timeout'
+    c.receive_obstacle_groups([], .83, .83)
+    c.receive(0., 0., 0., .84, .84)
+    c.receive(0., 0., 0., .85, .85)
+    assert c.state == 'DRIVE'
+
+
+@pytest.mark.parametrize('groups,stamp,reason', [
+    ([(0., 0.)], .3, 'invalid_obstacle_group'),
+    ([(math.nan, 0.)], .3, 'invalid_obstacle_group'),
+    ([(.5, math.inf)], .3, 'invalid_obstacle_group'),
+    ([], 1., 'obstacle_groups_timestamp'),
+    ([], -.5, 'obstacle_groups_timestamp'),
+    ([], .21, 'obstacle_groups_timestamp'),
+])
+def test_invalid_group_input_stops(groups, stamp, reason):
+    c = ready()
+    c.receive_obstacle_groups([(.5, 0.)], .21, .21)
+    c.receive_obstacle_groups(groups, stamp, .3)
+    assert c.state == 'ERROR' and c.reason == reason
+    assert c.tick(.31) == (0., 0., 0.)
+
+
+def test_repulsion_gain_and_exponent_are_configurable():
+    config = Config(2., 0., path_speed_m_s=.2, obstacle_repulsion_gain=.1,
+                    obstacle_repulsion_exponent=1.)
+    assert track((0, 0), (2, 0), (0, 0, 0), config, (.5, 0))[0] == pytest.approx(0.)
+
+
+def test_invalid_groups_require_valid_groups_before_motion_can_resume():
+    c = ready()
+    c.receive_obstacle_groups([(.5, 0.)], .21, .21)
+    c.receive_obstacle_groups([(0., 0.)], .22, .22)
+    for t in (.3, .4, .5):
+        c.receive(0., 0., 0., t, t)
+        assert c.tick(t) == (0., 0., 0.)
+    c.receive_obstacle_groups([], .51, .51)
+    c.receive(0., 0., 0., .52, .52)
+    c.receive(0., 0., 0., .53, .53)
+    assert c.state == 'DRIVE'
