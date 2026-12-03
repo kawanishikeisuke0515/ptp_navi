@@ -10,7 +10,7 @@ class ObstacleGroupNode(Node):
 
         self.subscription = self.create_subscription(
             LaserScan,
-            '/scan',
+            '/scan_filtered',
             self.scan_callback,
             qos_profile_sensor_data,
         )
