@@ -1,3 +1,7 @@
+from copy import deepcopy
+import math
+
+from rcl_interfaces.msg import ParameterDescriptor
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -7,6 +11,15 @@ from lidar_obstacle_interfaces.msg import ObstacleGroup, ObstacleGroupArray
 class ObstacleGroupNode(Node):
     def __init__(self):
         super().__init__('obstacle_group')
+
+        descriptor = ParameterDescriptor(read_only=True)
+        self.lidar_forward_offset_m = self.declare_parameter(
+            'lidar_forward_offset_m', 0.335, descriptor).value
+        self.output_frame = self.declare_parameter(
+            'output_frame', 'base_link', descriptor).value
+        if not math.isfinite(self.lidar_forward_offset_m) or not self.output_frame.strip():
+            self.destroy_node()
+            raise ValueError('LiDAR offset must be finite and output_frame must be nonempty')
 
         self.subscription = self.create_subscription(
             LaserScan,
@@ -23,7 +36,7 @@ class ObstacleGroupNode(Node):
         self.get_logger().info('Obstacle Group Node started.')
 
     def is_valid_distance(self, distance, min_distance, max_distance):
-        return min_distance <= distance <= max_distance
+        return math.isfinite(distance) and min_distance <= distance <= max_distance
 
 
     def scan_callback(self, msg):
@@ -44,18 +57,23 @@ class ObstacleGroupNode(Node):
         for i, distance in enumerate(msg.ranges):
             angle_rad = msg.angle_min + i * msg.angle_increment
             if self.is_valid_distance(distance, min_detection_distance_m, max_detection_distance_m):
+                # Internal geometry: x is left, y is forward.
+                x_center = distance * math.sin(angle_rad)
+                y_center = distance * math.cos(angle_rad) + self.lidar_forward_offset_m
+                center_distance = math.hypot(x_center, y_center)
+                center_angle = math.atan2(x_center, y_center)
                 if group_point_count == 0:
                     current_distance = distance
                     group_point_count = 1
-                    closest_obstacle_distance = distance
-                    closest_obstacle_angle = angle_rad
+                    closest_obstacle_distance = center_distance
+                    closest_obstacle_angle = center_angle
                 else:
                     if abs(distance - current_distance) < distance_threshold_m:
                         group_point_count += 1
                         current_distance = distance
-                        if distance < closest_obstacle_distance:
-                            closest_obstacle_distance = distance
-                            closest_obstacle_angle = angle_rad
+                        if center_distance < closest_obstacle_distance:
+                            closest_obstacle_distance = center_distance
+                            closest_obstacle_angle = center_angle
 
                     else:
                         if group_point_count >= min_group_points:
@@ -65,8 +83,8 @@ class ObstacleGroupNode(Node):
                             obstacle_groups.append(group)
 
                         current_distance = distance    
-                        closest_obstacle_distance = distance
-                        closest_obstacle_angle = angle_rad
+                        closest_obstacle_distance = center_distance
+                        closest_obstacle_angle = center_angle
                         group_point_count = 1
             else:
                 if group_point_count >= min_group_points:
@@ -90,7 +108,8 @@ class ObstacleGroupNode(Node):
         selected_groups = obstacle_groups[:max_groups]
 
         output_msg = ObstacleGroupArray()
-        output_msg.header = msg.header
+        output_msg.header = deepcopy(msg.header)
+        output_msg.header.frame_id = self.output_frame
         output_msg.groups = selected_groups
         self.publisher.publish(output_msg)
 

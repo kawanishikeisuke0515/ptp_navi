@@ -13,7 +13,7 @@ class FilterConfig:
     x_min: float = -0.35
     x_max: float = 0.35
     y_min: float = -0.70
-    y_max: float = 0.0
+    y_max: float = 0.05
     margin: float = 0.0
     front_passthrough_half_angle_deg: float = 80.0
 
