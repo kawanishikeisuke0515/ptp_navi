@@ -55,9 +55,10 @@ def track(a, goal, pose, c, obstacle=None):
               math.sin(yaw) * vx - math.cos(yaw) * vy)
     if obstacle is not None:
         distance, angle = obstacle
-        force = c.obstacle_repulsion_gain / distance ** c.obstacle_repulsion_exponent
-        vx -= force * math.cos(angle)
-        vy += force * math.sin(angle)
+        force_vertical = c.obstacle_repulsion_gain / distance ** c.obstacle_repulsion_exponent
+        force_side = 0.005 / distance ** c.obstacle_repulsion_exponent
+        vx -= force_vertical * math.cos(angle) + force_side * math.sin(angle)
+        vy += force_vertical * math.sin(angle) - force_side * math.cos(angle)
     size = math.hypot(vx, vy)
     if size:
         # No minimum-speed boost while an obstacle is contributing repulsion.
