@@ -48,8 +48,10 @@ def track(a, goal, pose, c, obstacle=None):
     cross = (x - a[0]) * -ty + (y - a[1]) * tx
     remaining = (goal[0] - x) * tx + (goal[1] - y) * ty
     speed = c.path_speed_m_s if remaining >= 0 else -c.path_speed_m_s
-    vx = speed * tx + c.cross_track_gain * cross * ty
-    vy = speed * ty - c.cross_track_gain * cross * tx
+    # Let obstacle avoidance move away from the path without fighting correction.
+    correction = c.cross_track_gain * cross if obstacle is None else 0.
+    vx = speed * tx + correction * ty
+    vy = speed * ty - correction * tx
     # Preserve the existing command coordinate convention.
     vx, vy = (math.cos(yaw) * vx + math.sin(yaw) * vy,
               math.sin(yaw) * vx - math.cos(yaw) * vy)

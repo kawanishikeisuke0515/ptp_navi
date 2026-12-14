@@ -259,6 +259,23 @@ def test_nearest_group_empty_result_and_independent_bool_stop():
     assert c.state == 'PAUSE' and c.tick(.27) == (0., 0., 0.)
 
 
+@pytest.mark.parametrize('yaw', [0., math.pi / 2])
+def test_obstacle_disables_cross_track_correction_and_clear_restores_it(yaw):
+    c = ready()
+    c.receive(0., .2, yaw, .21, .21)
+    without_obstacle = c.tick(.22)
+    c.receive_obstacle_groups([(.7, .4)], .23, .23)
+    avoiding = c.tick(.24)
+    # An offset pose must produce the same command as an on-path pose in avoidance.
+    assert avoiding == pytest.approx(
+        track(c.a, (2., 0.), (0., 0., yaw), c.c, (.7, .4)))
+    assert avoiding[2] == pytest.approx(without_obstacle[2])
+    c.receive_obstacle_groups([], .25, .25)
+    assert c.tick(.26) == pytest.approx(without_obstacle)
+    assert c.tick(.26)[:2] != pytest.approx(
+        track(c.a, (2., 0.), (0., 0., yaw), c.c)[:2])
+
+
 def test_group_timeout_including_empty_messages_and_recovery():
     c = ready()
     c.receive_obstacle_groups([], .21, .21)

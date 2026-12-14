@@ -41,11 +41,11 @@ class ObstacleGroupNode(Node):
 
     def scan_callback(self, msg):
         # Parameters for obstacle grouping
-        max_groups = 3
-        max_detection_distance_m = 1.0
+        max_groups = 1
+        max_detection_distance_m = 1.5
         min_detection_distance_m = 0.1
         distance_threshold_m = 0.3
-        min_group_points = 3
+        min_group_points = 20
 
         # Initialize variables for obstacle grouping
         current_distance = None
