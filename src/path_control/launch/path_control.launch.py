@@ -5,6 +5,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -31,6 +32,17 @@ def generate_launch_description():
             'path_control', 'config', 'optitrack_center.yaml')),
         DeclareLaunchArgument('start_sensors', default_value='true',
                               description='Start UWB, ZED, heading and robot pose nodes.'),
+        DeclareLaunchArgument('start_lidar', default_value=LaunchConfiguration('start_sensors'),
+                              description='Start YDLIDAR driver, filtering, grouping and stop detection.'),
+        DeclareLaunchArgument('start_obstacle_detection',
+                              default_value=LaunchConfiguration('start_lidar'),
+                              description='Start LiDAR proximity stop detection.'),
+        DeclareLaunchArgument('start_obstacle_group',
+                              default_value=LaunchConfiguration('start_lidar'),
+                              description='Start LiDAR self filtering and obstacle grouping.'),
+        DeclareLaunchArgument('lidar_filter_config', default_value=share_file(
+            'lidar_self_filter', 'config', 'lidar_self_filter.yaml')),
+        DeclareLaunchArgument('obstacle_stop_distance_m', default_value='0.10'),
         DeclareLaunchArgument('start_locomotion', default_value='true',
                               description='Start RPM conversion and Roboteq motor driver.'),
         DeclareLaunchArgument('start_power', default_value='true',
@@ -48,6 +60,19 @@ def generate_launch_description():
         include('uwb_robot_pose_publisher', 'uwb_robot_pose_publisher.launch.py',
                 {'config_file': LaunchConfiguration('robot_pose_config')},
                 IfCondition(LaunchConfiguration('start_sensors'))),
+        include('ydlidar_ros2_driver', 'ydlidar_launch.py',
+                condition=IfCondition(LaunchConfiguration('start_lidar'))),
+        include('lidar_self_filter', 'lidar_self_filter.launch.py',
+                {'config_file': LaunchConfiguration('lidar_filter_config')},
+                IfCondition(LaunchConfiguration('start_obstacle_group'))),
+        Node(package='lidar_obstacle_group', executable='obstacle_group',
+             name='obstacle_group', output='screen',
+             condition=IfCondition(LaunchConfiguration('start_obstacle_group'))),
+        Node(package='lidar_obstacle_detector', executable='obstacle_detector',
+             name='scan_subscriber', output='screen',
+             parameters=[{'obstacle_stop_distance_m': ParameterValue(
+                 LaunchConfiguration('obstacle_stop_distance_m'), value_type=float)}],
+             condition=IfCondition(LaunchConfiguration('start_obstacle_detection'))),
         include('locomotion_core_rpm', 'wheel_control.launch.py',
                 {'config': LaunchConfiguration('locomotion_config')},
                 IfCondition(LaunchConfiguration('start_locomotion'))),

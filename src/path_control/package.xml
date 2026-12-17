@@ -6,6 +6,10 @@
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>uwb_interfaces</exec_depend><exec_depend>python3-yaml</exec_depend>
   <exec_depend>lidar_obstacle_interfaces</exec_depend>
+  <exec_depend>ydlidar_ros2_driver</exec_depend>
+  <exec_depend>lidar_self_filter</exec_depend>
+  <exec_depend>lidar_obstacle_group</exec_depend>
+  <exec_depend>lidar_obstacle_detector</exec_depend>
   <exec_depend>rclpy</exec_depend><exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>geometry_msgs</exec_depend><exec_depend>std_msgs</exec_depend>
   <exec_depend>launch</exec_depend><exec_depend>launch_ros</exec_depend>

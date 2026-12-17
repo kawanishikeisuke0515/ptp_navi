@@ -28,6 +28,7 @@ ros2 launch path_control path_control.launch.py config_file:=/absolute/path/to/p
 - ZED方位配信
 - UWB距離取得・位置推定
 - 車体中心位置・姿勢推定
+- YDLIDARドライバ・LiDAR自車体フィルタ・障害物グループ化・接近停止判定
 - Twist→RPM変換・Roboteqドライバ
 - Jetson電力配信
 - Path Control
@@ -74,15 +75,35 @@ COMPLETE後は停止を維持し、別の目標で走行する場合は設定変
 回避情報は最初の受信から監視し、以後0.6秒以上古い場合や不正値ではERRORで停止する。
 距離はLiDAR原点、正面0 rad、反時計回りが正を前提とする。
 
-回避用 `lidar_obstacle_group` と停止用 `lidar_obstacle_detector` は別途起動する。
-現在のlaunchはこれらのノードを起動しない。
+launchは `ydlidar_ros2_driver/ydlidar_launch.py` と
+`lidar_self_filter`・`lidar_obstacle_group`・`lidar_obstacle_detector` を起動する。
+接続は `/scan → lidar_self_filter → /scan_filtered → obstacle_group`、
+停止判定用 `obstacle_detector` は生の `/scan` を購読する。
+`ydlidar_ros2_driver` を事前にインストールし、使用するポート・機種の設定で
+`ros2 launch ydlidar_ros2_driver ydlidar_launch.py` が動作するよう準備する。
+ドライバは子launchの既定設定で起動する。
+
+`start_lidar` の既定値は `start_sensors` に従う。既存のLiDARドライバ・処理ノードを使う場合は
+`start_lidar:=false` で重複起動を避ける。
+`start_obstacle_detection`（停止判定）と `start_obstacle_group`（自車体フィルタ・グループ化）は
+個別に指定でき、既定値はそれぞれ `start_lidar` に従う。
+YDLIDARドライバ自体の起動は `start_lidar` で切り替える。
 
 ```bash
-colcon build --symlink-install --packages-up-to path_control lidar_obstacle_group lidar_obstacle_detector
-source install/setup.bash
-ros2 run lidar_obstacle_group obstacle_group
-ros2 run lidar_obstacle_detector obstacle_detector --ros-args -p obstacle_stop_distance_m:=0.10
+# ドライバと停止判定を起動し、回避用のグループ化は起動しない
+ros2 launch path_control path_control.launch.py start_obstacle_group:=false
+# ドライバとグループ化を起動し、停止判定は起動しない
+ros2 launch path_control path_control.launch.py start_obstacle_detection:=false
 ```
+
+```bash
+# 他のセンサーを起動せず、LiDARドライバ・処理ノードを起動
+ros2 launch path_control path_control.launch.py start_sensors:=false start_lidar:=true start_locomotion:=false start_power:=false
+# 停止距離と自車体フィルタ設定を指定
+ros2 launch path_control path_control.launch.py obstacle_stop_distance_m:=0.10 lidar_filter_config:=/absolute/path/to/lidar_self_filter.yaml
+```
+
+LiDARの初回受信待ちは行わないため、走行前に `/scan` と両障害物トピックの配信を確認する。
 
 ## 障害物による一時停止
 
@@ -101,7 +122,7 @@ false が `obstacle_clear_sec`（既定1秒）継続すると、新しい false 
 
 既存構成との互換性のため、障害物情報の監視は最初の受信から開始する。
 一度も受信していない場合は障害物情報による走行制限を行わない。
-障害物検知ノードは別途起動し、受信タイムアウトより短い周期で true/false を配信する。
+障害物検知ノードは、受信タイムアウトより短い周期で true/false を配信する必要がある。
 
 ## 検証と仕様
 
