@@ -8,7 +8,7 @@ class Config:
     goal_x: float
     goal_y: float
     control_rate_hz: float = 20.0
-    path_speed_m_s: float = 0.3
+    path_speed_m_s: float = 0.15
     min_linear_speed_m_s: float = 0.05
     max_linear_speed_m_s: float = 0.5
     cross_track_gain: float = 1.0
@@ -49,7 +49,7 @@ def track(a, goal, pose, c, obstacle=None):
     remaining = (goal[0] - x) * tx + (goal[1] - y) * ty
     speed = c.path_speed_m_s if remaining >= 0 else -c.path_speed_m_s
     # Let obstacle avoidance move away from the path without fighting correction.
-    correction = c.cross_track_gain * cross if obstacle is None else 0.
+    correction = c.cross_track_gain * cross
     vx = speed * tx + correction * ty
     vy = speed * ty - correction * tx
     # Preserve the existing command coordinate convention.
@@ -58,7 +58,7 @@ def track(a, goal, pose, c, obstacle=None):
     if obstacle is not None:
         distance, angle = obstacle
         force_vertical = c.obstacle_repulsion_gain / distance ** c.obstacle_repulsion_exponent
-        force_side = 0.005 / distance ** c.obstacle_repulsion_exponent
+        force_side = 0.07 / distance ** c.obstacle_repulsion_exponent
         vx -= force_vertical * math.cos(angle) + force_side * math.sin(angle)
         vy += force_vertical * math.sin(angle) - force_side * math.cos(angle)
     size = math.hypot(vx, vy)

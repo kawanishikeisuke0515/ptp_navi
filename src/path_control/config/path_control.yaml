@@ -9,14 +9,14 @@ path_control:
     # std_msgs/Bool; monitoring starts on first receipt. Publish periodically.
     obstacle_topic: /lidar/obstacle_detected
     obstacle_groups_topic: /lidar/obstacle_groups
-    obstacle_repulsion_gain: 0.1
-    obstacle_repulsion_exponent: 3.0
+    obstacle_repulsion_gain: 0.12
+    obstacle_repulsion_exponent: 2.0
     obstacle_groups_timeout_sec: 0.6
     obstacle_clear_sec: 1.0
     obstacle_timeout_sec: 0.6
     world_frame_id: world
     control_rate_hz: 20.0
-    path_speed_m_s: 0.2
+    path_speed_m_s: 0.15
     min_linear_speed_m_s: 0.05
     max_linear_speed_m_s: 0.15
     cross_track_gain: 0.3
