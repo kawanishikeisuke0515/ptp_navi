@@ -1,17 +1,19 @@
 # path_control
 
+仕様書：[Path Control 全体仕様（Markdown）](docs/path_control_parameters_ja.md) ／ [HTML](docs/path_control_parameters_ja.html)
+
+Actionインターフェース・走行制御・ERROR条件を一つの文書にまとめています。
+
 UWB由来の車体中心Poseから直線経路を追従し、`/rov_cmd_vel`に速度指令を出すROS 2パッケージ。
 
 ## 設定・起動
 
-`config/path_control.yaml` の `goal_x`・`goal_y` を実際の終点座標[m]で設定する。
-両方の指定が必須。未指定・不正値では起動を拒否する。
-入力座標系は `world_frame_id`（既定：world）と一致させる。
+`config/path_control.yaml` でゲイン・速度・トピックを設定する。目的地はAction Goalで指定する。起動時は速度ゼロでGoalを待つ。
 
 ```bash
 cd /path/to/ptp_navi
 source /opt/ros/jazzy/setup.bash
-colcon build --symlink-install --packages-up-to path_control
+colcon build --packages-up-to path_control
 source install/setup.bash
 ros2 launch path_control path_control.launch.py
 ```
@@ -35,7 +37,7 @@ ros2 launch path_control path_control.launch.py config_file:=/absolute/path/to/p
 
 ZED SDK・公式wrapper、UWBとRoboteqのポート、方位校正、アンカー座標は事前に準備する。
 同じノードを別ターミナルから重複起動しない。
-ZED起動に10秒以上かかった場合も、入力が正常になればERRORからINITに戻って自動走行する。
+Goal受付後、センサー起動待ちはINITで停止待機する。受信途絶時は最後の値を保持し、不正入力のみ異常として扱う。
 
 ```bash
 # モーターを起動せずセンサー・速度指令を確認
@@ -49,8 +51,14 @@ ros2 launch path_control path_control.launch.py start_sensors:=false start_locom
 車輪設定は `locomotion_config:=/absolute/path/to/config.yaml`、
 中心姿勢補正設定は `robot_pose_config:=/absolute/path/to/config.yaml` で指定可能。
 
-新規有効Poseが10個揃うと自動走行する。deadmanや別の開始操作は不要。
-COMPLETE後は停止を維持し、別の目標で走行する場合は設定変更後にノードを再起動する。
+Goal受付後の新規有効Poseが10個揃うと走行する。到着・異常・キャンセル後は停止して次のGoalを待つ。
+
+```bash
+ros2 action send_goal /path_control/execute path_control_interfaces/action/ExecutePath \
+  "{target: {header: {frame_id: world}, point: {x: 2.0, y: 1.0, z: 0.0}}}"
+```
+
+実行中の追加Goalは拒否する。Resultは成功時 `goal_reached`、キャンセル時 `client_cancel`、失敗時は異常理由を返す。Feedbackは配信しない。Clientの終了だけではキャンセルされない。
 
 ## トピック
 
@@ -63,17 +71,17 @@ COMPLETE後は停止を維持し、別の目標で走行する場合は設定変
 | 出力 | `/path_control/status` | std_msgs/String | 20 HzのJSON（state, reason, error, init_samples, start, goal） |
 
 入力は有限値、単位Quaternion（ノルム誤差0.01以内）、指定frame_id、単調増加かつ未来でないstampを要求する。
-受信停止とstampの古さをともに監視する。統合Poseのため位置・姿勢timeoutの小さい方を適用する。
-パラメーターはすべて起動時固定。状態通知のerror=falseとINITへの遷移が異常解除を表す。
+Path Control内では受信停止・stampの古さによる停止は行わず、最後のPoseで制御を継続する。上流・下位ノードのタイムアウトは維持する。
+パラメーターはすべて起動時固定。異常時はActionをABORTEDで終了し、IDLEで次のGoalを待つ。
 
 ## 障害物回避
 
-`/lidar/obstacle_groups` の最近点から `K/r^n` の斥力を作り、既存座標変換後の経路速度へ加算する。
-既定値は `obstacle_repulsion_gain: 0.05`、`obstacle_repulsion_exponent: 2.0`。
+`/lidar/obstacle_groups` の最近点から `K/r^n` の斥力と `0.07/r^n` の横方向成分を作り、既存座標変換後の経路速度へ加算する。
+現行YAMLは `obstacle_repulsion_gain: 0.12`、`obstacle_repulsion_exponent: 2.0`。
 斥力単独の上限は設けず、合成速度に `max_linear_speed_m_s` を適用する。
 回避対象がある間は最低速度へ引き上げない。空配列を受信したら斥力をゼロにする。
-回避情報は最初の受信から監視し、以後0.6秒以上古い場合や不正値ではERRORで停止する。
-距離はLiDAR原点、正面0 rad、反時計回りが正を前提とする。
+回避情報は受信途絶時も最後の値を保持し、不正値ではGoalを失敗終了して停止する。
+距離・角度は車体中心基準（グループ検出側で前方オフセット0.335 mを補正）、正面0 rad、反時計回りが正を前提とする。
 
 launchは `ydlidar_ros2_driver/ydlidar_launch.py` と
 `lidar_self_filter`・`lidar_obstacle_group`・`lidar_obstacle_detector` を起動する。
@@ -99,8 +107,8 @@ ros2 launch path_control path_control.launch.py start_obstacle_detection:=false
 ```bash
 # 他のセンサーを起動せず、LiDARドライバ・処理ノードを起動
 ros2 launch path_control path_control.launch.py start_sensors:=false start_lidar:=true start_locomotion:=false start_power:=false
-# 停止距離と自車体フィルタ設定を指定
-ros2 launch path_control path_control.launch.py obstacle_stop_distance_m:=0.10 lidar_filter_config:=/absolute/path/to/lidar_self_filter.yaml
+# 自車体フィルタ設定を指定
+ros2 launch path_control path_control.launch.py lidar_filter_config:=/absolute/path/to/lidar_self_filter.yaml
 ```
 
 LiDARの初回受信待ちは行わないため、走行前に `/scan` と両障害物トピックの配信を確認する。
@@ -117,12 +125,12 @@ LiDARの初回受信待ちは行わないため、走行前に `/scan` と両障
 
 false が `obstacle_clear_sec`（既定1秒）継続すると、新しい false の受信時に復帰する。
 現在位置がゴール範囲外なら `DRIVE` に戻る。範囲内なら `COMPLETE` とする。
-途中の true、または `obstacle_timeout_sec`（既定0.6秒）以上の受信間隔で解除待ち時間をリセットする。
-受信途絶は `PAUSE`、位置情報の異常・途絶は `ERROR` を優先する。`COMPLETE` は維持する。
+途中の true で解除待ち時間をリセットする。受信間隔ではリセットしない。
+受信途絶時は最後のBoolを保持する。位置情報の不正入力は `ERROR` を優先する。終了処理中は確定済みの結果を維持する。
 
 既存構成との互換性のため、障害物情報の監視は最初の受信から開始する。
 一度も受信していない場合は障害物情報による走行制限を行わない。
-障害物検知ノードは、受信タイムアウトより短い周期で true/false を配信する必要がある。
+障害物解除には、解除待ち時間経過後に新しい false を受信する必要がある。
 
 ## 検証と仕様
 
@@ -180,12 +188,12 @@ headerのない指令・statusの元時刻は空欄。未受信の値も空欄�
 
 Aは `/path_control/status` の `start` を記録し、ロガーでは再推定しない。
 Aが未確定から確定、または別座標へ変わると `segment_id` が増える。
-ERROR復帰時のA破棄→再確定は、同じ座標でも別区間になる。
+Goal終了時のA破棄→次Goalでの再確定は、同じ座標でも別区間になる。
 区間番号はロガーが観測した順序による。途中起動した場合の開始前データは復元できない。
 各最新値にも受信時の区間番号が残るため、区間をまたいで保持された値を識別できる。
 
 実パラメータは制御・UWB測位・車体Pose・ZED方位・RPM変換の各ノードから、
-サービス接続後に非同期で1回取得する。アンカー位置・フィルタ・車体補正・目標Bなどを
+サービス接続後に非同期で1回取得する。アンカー位置・フィルタ・車体補正・制御ゲインなどを
 含み、取得時刻も保存する。途中の設定変更履歴は対象外。
 正常終了時は取得できなかったノードを `missing_parameter_snapshots` に記録する。
 センサーが未接続でも他ストリームの記録は継続する。

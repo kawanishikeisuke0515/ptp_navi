@@ -45,7 +45,7 @@ def test_ros_logging_and_parameter_snapshot(tmp_path):
         logger = PathControlLogger()
         # Parameter service fixture also verifies asynchronous metadata collection.
         probe = Node('path_control')
-        probe.declare_parameter('goal_x', 2.5)
+        probe.declare_parameter('heading_gain', 2.5)
         pubs = [probe.create_publisher(kind, topic, 10) for kind, topic in (
             (String, '/path_control/status'), (Twist, '/rov_cmd_vel'),
             (PoseStamped, '/vrpn_mocap/RigidBody_1/pose'),
@@ -73,7 +73,7 @@ def test_ros_logging_and_parameter_snapshot(tmp_path):
                    '/path_control' in logger.store.metadata['parameter_snapshots'])
         assert logger.store.latest['optitrack']['frame_id'] == 'mocap'
         assert logger.store.latest['uwb_position']['value_valid']
-        assert logger.store.metadata['parameter_snapshots']['/path_control']['parameters']['goal_x'] == 2.5
+        assert logger.store.metadata['parameter_snapshots']['/path_control']['parameters']['heading_gain'] == 2.5
         logger.status(String(data='broken JSON'))
         assert not logger.store.latest['status']['value_valid']
         directory = logger.store.directory
@@ -88,3 +88,24 @@ def test_ros_logging_and_parameter_snapshot(tmp_path):
         if probe is not None:
             probe.destroy_node()
         rclpy.shutdown()
+
+
+def test_action_idle_clears_start_between_identical_segments(tmp_path):
+    from types import SimpleNamespace
+    from std_msgs.msg import String
+    from path_control.logger import PathControlLogger
+
+    store = LogStore(tmp_path, {}, stale_after_sec=.5)
+    adapter = SimpleNamespace(record=lambda stream, values, valid: store.record(
+        stream, values, 1, 1, valid=valid))
+    for state, start, goal in [('DRIVE', [0, 0], [2, 0]),
+                               ('COMPLETE', [0, 0], [2, 0]),
+                               ('IDLE', None, None),
+                               ('DRIVE', [0, 0], [3, 0])]:
+        PathControlLogger.status(adapter, String(data=json.dumps(
+            dict(state=state, start=start, goal=goal))))
+    store.close()
+    assert [row['event'] for row in rows(store.directory, 'events')] == [
+        'start_acquired', 'start_cleared', 'start_acquired']
+    assert [row['segment_id'] for row in rows(store.directory, 'status')] == ['1', '1', '1', '2']
+    assert rows(store.directory, 'status')[2]['goal_x'] == ''

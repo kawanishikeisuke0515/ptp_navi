@@ -5,32 +5,25 @@ import math
 
 @dataclass(frozen=True)
 class Config:
-    goal_x: float
-    goal_y: float
     control_rate_hz: float = 20.0
     path_speed_m_s: float = 0.15
     min_linear_speed_m_s: float = 0.05
-    max_linear_speed_m_s: float = 0.5
-    cross_track_gain: float = 1.0
-    heading_gain: float = 1.0
-    max_angular_speed_rad_s: float = 0.3
-    init_timeout_sec: float = 10.0
-    position_timeout_sec: float = 0.6
-    heading_timeout_sec: float = 0.6
+    max_linear_speed_m_s: float = 0.15
+    cross_track_gain: float = 0.3
+    heading_gain: float = 2.0
+    max_angular_speed_rad_s: float = 0.4
     init_sample_count: int = 10
-    goal_tolerance_m: float = 0.1
-    obstacle_repulsion_gain: float = 0.05
+    goal_tolerance_m: float = 0.15
+    obstacle_repulsion_gain: float = 0.12
     obstacle_repulsion_exponent: float = 2.0
-    obstacle_groups_timeout_sec: float = 0.6
     obstacle_clear_sec: float = 1.0
-    obstacle_timeout_sec: float = 0.6
 
     def __post_init__(self):
         for f in fields(self):
             value = getattr(self, f.name)
             if isinstance(value, bool) or not math.isfinite(value):
                 raise ValueError(f'{f.name} must be finite')
-            if f.name not in ('goal_x', 'goal_y') and value <= 0:
+            if value <= 0:
                 raise ValueError(f'{f.name} must be positive')
         if not isinstance(self.init_sample_count, int):
             raise ValueError('init_sample_count must be an integer')
@@ -48,7 +41,7 @@ def track(a, goal, pose, c, obstacle=None):
     cross = (x - a[0]) * -ty + (y - a[1]) * tx
     remaining = (goal[0] - x) * tx + (goal[1] - y) * ty
     speed = c.path_speed_m_s if remaining >= 0 else -c.path_speed_m_s
-    # Let obstacle avoidance move away from the path without fighting correction.
+    # Keep cross-track correction while adding obstacle avoidance.
     correction = c.cross_track_gain * cross
     vx = speed * tx + correction * ty
     vy = speed * ty - correction * tx
@@ -77,26 +70,43 @@ def track(a, goal, pose, c, obstacle=None):
 class Controller:
     def __init__(self, config, now):
         self.c = config
-        self.state = 'INIT'
+        self.state = 'IDLE'
         self.reason = ''
-        self.init_started = now
+        self.goal = None
         self.samples = []
         self.a = None
         self.pose = None
         self.stamp = None
-        self.received = None
         self.last_now = now
         self.nearest_obstacle = None
-        self.groups_received = None
         self.groups_stamp = None
         self.groups_error = None
         self.obstacle_detected = False
-        self.obstacle_received = None
         self.obstacle_clear_started = None
 
-    @property
-    def timeout(self):
-        return min(self.c.position_timeout_sec, self.c.heading_timeout_sec)
+    def start_goal(self, x, y):
+        """Begin one segment using only poses received after acceptance."""
+        if self.state != 'IDLE':
+            raise RuntimeError('a goal is already active')
+        if not all(math.isfinite(v) for v in (x, y)):
+            raise ValueError('goal must be finite')
+        self.goal = (x, y)
+        self.samples.clear()
+        self.a = None
+        self.state, self.reason = 'INIT', ''
+
+    def cancel(self):
+        if self.state in ('INIT', 'DRIVE', 'PAUSE'):
+            self.state, self.reason = 'CANCELING', 'client_cancel'
+            return True
+        return False
+
+    def idle(self):
+        """Clear segment data after its Action result has been finalized."""
+        self.state, self.reason = 'IDLE', ''
+        self.goal = None
+        self.a = None
+        self.samples.clear()
 
     def fail(self, reason):
         """Accept an error notification, including errors from the ROS adapter."""
@@ -106,46 +116,28 @@ class Controller:
         """Decide the next state without modifying controller data.
 
         Events: failure, timer, valid_pose (before storage), pose (after storage), obstacle.
-        Timer checks precede input replacement so a late pose cannot hide expiry.
         """
-        if self.state == 'COMPLETE':
+        if self.state in ('IDLE', 'COMPLETE', 'ERROR', 'CANCELING'):
             return self.state, self.reason
         if event == 'failure':
             return 'ERROR', reason
-        # Common error conditions take priority over state-specific transitions.
-        if event == 'timer' and self.received is not None and (
-                now - self.received >= self.timeout or now - self.stamp >= self.timeout):
-            return 'ERROR', 'pose_timeout'
-
         if self.groups_error is not None:
             return 'ERROR', self.groups_error
-        if (now is not None and self.groups_received is not None and
-                (now - self.groups_received >= self.c.obstacle_groups_timeout_sec or
-                 now - self.groups_stamp >= self.c.obstacle_groups_timeout_sec)):
-            return 'ERROR', 'obstacle_groups_timeout'
 
-        # Monitoring begins with the first obstacle message. Once started,
-        # missing messages block motion just like an active detection.
-        obstacle_stale = (now is not None and self.obstacle_received is not None
-                          and now - self.obstacle_received >= self.c.obstacle_timeout_sec)
         clear_pending = (now is not None and self.obstacle_clear_started is not None
                          and now - self.obstacle_clear_started < self.c.obstacle_clear_sec)
-        obstacle_blocked = self.obstacle_detected or obstacle_stale or clear_pending
-        obstacle_reason = ('obstacle_timeout' if obstacle_stale else
-                           'obstacle_detected' if self.obstacle_detected else 'obstacle_clearing')
+        obstacle_blocked = self.obstacle_detected or clear_pending
+        obstacle_reason = ('obstacle_detected' if self.obstacle_detected else 'obstacle_clearing')
 
-        # Only fresh validated poses can complete a run. Input expiry was
-        # checked before storage; arrival takes priority over obstacle pauses.
+        # Newly received validated poses can complete a run; arrival precedes pauses.
         if event == 'pose' and (
                 self.state in ('DRIVE', 'PAUSE') or
                 (self.state == 'INIT' and len(self.samples) >= self.c.init_sample_count)):
-            if math.hypot(self.c.goal_x - self.pose[0],
-                          self.c.goal_y - self.pose[1]) <= self.c.goal_tolerance_m:
+            if math.hypot(self.goal[0] - self.pose[0],
+                          self.goal[1] - self.pose[1]) <= self.c.goal_tolerance_m:
                 return 'COMPLETE', ''
 
         if self.state == 'INIT':
-            if event == 'timer' and now - self.init_started >= self.c.init_timeout_sec:
-                return 'ERROR', 'init_timeout'
             if event == 'pose' and len(self.samples) >= self.c.init_sample_count:
                 if obstacle_blocked:
                     return 'PAUSE', obstacle_reason
@@ -153,7 +145,7 @@ class Controller:
 
         elif self.state == 'DRIVE':
             if event == 'timer' and math.hypot(
-                    self.c.goal_x - self.a[0], self.c.goal_y - self.a[1]) < 1e-9:
+                    self.goal[0] - self.a[0], self.goal[1] - self.a[1]) < 1e-9:
                 return 'ERROR', 'degenerate_path'
             if obstacle_blocked:
                 return 'PAUSE', obstacle_reason
@@ -163,16 +155,13 @@ class Controller:
             # Resume only on a fresh clear message, never on elapsed time alone.
             if (event == 'obstacle' and self.obstacle_clear_started is not None
                     and now - self.obstacle_clear_started >= self.c.obstacle_clear_sec):
-                distance = math.hypot(self.c.goal_x - self.pose[0], self.c.goal_y - self.pose[1])
+                distance = math.hypot(self.goal[0] - self.pose[0], self.goal[1] - self.pose[1])
                 if distance <= self.c.goal_tolerance_m:
                     return 'COMPLETE', ''
                 return 'DRIVE', ''
 
-        elif self.state == 'ERROR':
-            if event == 'valid_pose':
-                return 'INIT', ''
+        # Terminal states remain fixed until the Action result is finalized.
 
-        # COMPLETE is handled first because it ignores even common errors.
         return self.state, self.reason
 
     def _transition_to(self, next_state, reason, now=None):
@@ -185,7 +174,6 @@ class Controller:
             self.a = None
         elif next_state != previous:
             if next_state == 'INIT':
-                self.init_started = now
                 self.samples.clear()
                 self.a = None
             if previous == 'INIT' and next_state in ('DRIVE', 'COMPLETE', 'PAUSE'):
@@ -196,9 +184,6 @@ class Controller:
         if now < self.last_now:
             self.fail('clock_backwards')
             self.stamp = None
-            self.received = None
-            self.obstacle_received = None
-            self.groups_received = None
             self.groups_stamp = None
             self.nearest_obstacle = None
             self.obstacle_detected = True
@@ -209,17 +194,17 @@ class Controller:
         self._clock(now)
         self._transition_to(*self._next_state('timer', now), now=now)
         if self.state == 'DRIVE':
-            return track(self.a, (self.c.goal_x, self.c.goal_y), self.pose, self.c, self.nearest_obstacle)
+            return track(self.a, self.goal, self.pose, self.c, self.nearest_obstacle)
         return (0., 0., 0.)
 
     def receive(self, x, y, yaw, stamp, now):
-        self.tick(now)  # Expiry must be checked even if a new message just arrived.
-        if self.state == 'COMPLETE':
+        self.tick(now)
+        if self.state in ('COMPLETE', 'ERROR', 'CANCELING'):
             return False
         if not all(math.isfinite(v) for v in (x, y, yaw, stamp)):
             self.fail('nonfinite_pose')
             return False
-        if stamp > now or now - stamp >= self.timeout:
+        if stamp > now:
             self.fail('pose_timestamp')
             return False
         if self.stamp is not None and stamp <= self.stamp:
@@ -227,34 +212,26 @@ class Controller:
             return False
         self._transition_to(*self._next_state('valid_pose', now), now=now)
         self.pose = (x, y, yaw)
-        self.stamp, self.received = stamp, now
+        self.stamp = stamp
         if self.state == 'INIT':
             self.samples.append((x, y))
         self._transition_to(*self._next_state('pose', now), now=now)
         return True
 
     def receive_obstacle(self, detected, now):
-        """Store detection and require continuously fresh false messages to resume."""
-        self.tick(now)  # Check gaps before replacing the previous receipt time.
-        if self.state == 'COMPLETE':
-            return
-        gap = (self.obstacle_received is None
-               or now - self.obstacle_received >= self.c.obstacle_timeout_sec)
+        """Store the last detection; require a new false message to finish clearing."""
+        self.tick(now)
         if detected:
             self.obstacle_clear_started = None
-        elif gap or self.obstacle_detected or self.obstacle_clear_started is None:
+        elif self.obstacle_detected or self.obstacle_clear_started is None:
             self.obstacle_clear_started = now
         self.obstacle_detected = detected
-        self.obstacle_received = now
         self._transition_to(*self._next_state('obstacle', now), now=now)
 
     def receive_obstacle_groups(self, groups, stamp, now):
         """Validate the complete scan result and replace, rather than retain, repulsion."""
         self.tick(now)
-        if self.state == 'COMPLETE':
-            return
         if (not math.isfinite(stamp) or stamp > now or
-                now - stamp >= self.c.obstacle_groups_timeout_sec or
                 (self.groups_stamp is not None and stamp <= self.groups_stamp)):
             self.reject_obstacle_groups('obstacle_groups_timestamp')
             return
@@ -263,10 +240,9 @@ class Controller:
             return
         self.groups_error = None
         self.nearest_obstacle = min(groups, default=None, key=lambda g: g[0])
-        self.groups_received, self.groups_stamp = now, stamp
+        self.groups_stamp = stamp
 
     def reject_obstacle_groups(self, reason):
-        """Require a valid group message before pose-driven recovery can resume motion."""
-        if self.state != 'COMPLETE':
-            self.groups_error = reason
-            self.fail(reason)
+        """Remember invalid group data until a valid group message replaces it."""
+        self.groups_error = reason
+        self.fail(reason)

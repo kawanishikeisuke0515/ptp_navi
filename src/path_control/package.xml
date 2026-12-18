@@ -6,6 +6,7 @@
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>uwb_interfaces</exec_depend><exec_depend>python3-yaml</exec_depend>
   <exec_depend>lidar_obstacle_interfaces</exec_depend>
+  <exec_depend>path_control_interfaces</exec_depend>
   <exec_depend>ydlidar_ros2_driver</exec_depend>
   <exec_depend>lidar_self_filter</exec_depend>
   <exec_depend>lidar_obstacle_group</exec_depend>
@@ -20,5 +21,6 @@
   <exec_depend>locomotion_core_rpm</exec_depend>
   <exec_depend>jetson_power_publisher</exec_depend>
   <test_depend>python3-pytest</test_depend>
+  <test_depend>action_msgs</test_depend>
   <export><build_type>ament_python</build_type></export>
 </package>

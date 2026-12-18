@@ -5,7 +5,6 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -42,7 +41,6 @@ def generate_launch_description():
                               description='Start LiDAR self filtering and obstacle grouping.'),
         DeclareLaunchArgument('lidar_filter_config', default_value=share_file(
             'lidar_self_filter', 'config', 'lidar_self_filter.yaml')),
-        DeclareLaunchArgument('obstacle_stop_distance_m', default_value='0.10'),
         DeclareLaunchArgument('start_locomotion', default_value='true',
                               description='Start RPM conversion and Roboteq motor driver.'),
         DeclareLaunchArgument('start_power', default_value='true',
@@ -70,8 +68,6 @@ def generate_launch_description():
              condition=IfCondition(LaunchConfiguration('start_obstacle_group'))),
         Node(package='lidar_obstacle_detector', executable='obstacle_detector',
              name='scan_subscriber', output='screen',
-             parameters=[{'obstacle_stop_distance_m': ParameterValue(
-                 LaunchConfiguration('obstacle_stop_distance_m'), value_type=float)}],
              condition=IfCondition(LaunchConfiguration('start_obstacle_detection'))),
         include('locomotion_core_rpm', 'wheel_control.launch.py',
                 {'config': LaunchConfiguration('locomotion_config')},
