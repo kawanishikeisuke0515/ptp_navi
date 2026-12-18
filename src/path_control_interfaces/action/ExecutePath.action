@@ -1,0 +1,7 @@
+# Fixed planar destination in world_frame_id. Stamp is not used.
+geometry_msgs/PointStamped target
+---
+# Standard Action status indicates success, abort, or cancellation.
+string reason
+---
+# No feedback is published.
