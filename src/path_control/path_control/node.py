@@ -2,6 +2,7 @@
 from dataclasses import fields
 import json
 import math
+import signal
 
 import rclpy
 from rclpy.node import Node
@@ -174,11 +175,23 @@ class PathControl(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    from rclpy.signals import SignalHandlerOptions
+
+    # Keep publishers valid until the final zero command has been sent.
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = None
+    stopping = False
+
+    def request_stop(signum, frame):
+        nonlocal stopping
+        stopping = True
+
+    previous = {sig: signal.signal(sig, request_stop)
+                for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         node = PathControl()
-        rclpy.spin(node)
+        while rclpy.ok() and not stopping:
+            rclpy.spin_once(node, timeout_sec=0.05)
     except KeyboardInterrupt:
         pass
     finally:
@@ -186,3 +199,5 @@ def main(args=None):
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
