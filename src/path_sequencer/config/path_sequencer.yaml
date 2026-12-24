@@ -1,7 +1,9 @@
-# Absolute planar coordinates [m]. Edit start and targets before running.
+# Absolute planar coordinates [m]. Specify both endpoints for every segment.
 frame_id: world
-start: {x: 0.0, y: 0.0}
-targets:
-  - {x: 1.0, y: 0.0}
-  - {x: 1.0, y: 2.0}
-  - {x: 0.0, y: 0.0}
+segments:
+  - start: {x: 0.0, y: 0.0}
+    target: {x: 1.0, y: 0.0}
+  - start: {x: 1.0, y: 0.0}
+    target: {x: 1.0, y: 2.0}
+  - start: {x: 1.0, y: 2.0}
+    target: {x: 0.0, y: 0.0}

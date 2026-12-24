@@ -23,7 +23,7 @@ class PathSequencer(Node):
         self.route = load_route(self.get_parameter('route_file').value, self.frame)
         self.client = ActionClient(self, ExecutePath, self.get_parameter('action_name').value)
         self.state = 'RUNNING'
-        self.index = 1
+        self.index = 0
         self.stopping = False
         self.pending = False
         self.goal_handle = None
@@ -63,8 +63,7 @@ class PathSequencer(Node):
             return
         if self.goal_handle is not None or self.pending or not self.client.server_is_ready():
             return
-        start_x, start_y = self.route[self.index - 1]
-        x, y = self.route[self.index]
+        (start_x, start_y), (x, y) = self.route[self.index]
         goal = ExecutePath.Goal()
         goal.start.header.frame_id = self.frame
         goal.start.point.x, goal.start.point.y = start_x, start_y

@@ -1,9 +1,9 @@
 # path_sequencer
 
 `config/path_sequencer.yaml`の絶対座標を順番に実行する。
-起動すると自動で走行を開始するため、実行前に先頭始点`start`と目標座標`targets`を編集する。
-先頭区間は`start`から、後続区間は直前の指定終点から走行する。各Goalには始点・終点を渡す。
-既存の経路YAMLには`start: {x: ..., y: ...}`の追加が必要。
+起動すると自動で走行を開始するため、実行前に`segments`の各区間の始点`start`・終点`target`を編集する。
+各Goalにはその区間に指定した始点・終点を渡す。前区間の終点から始点を補完しない。
+旧形式の`start`＋`targets`は、区間ごとの`segments`形式への変更が必要。
 
 ```bash
 source /opt/ros/jazzy/setup.bash
