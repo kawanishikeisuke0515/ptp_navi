@@ -15,9 +15,10 @@ def load_route(path, world_frame):
     if not isinstance(targets, list) or not targets:
         raise ValueError('targets must be a nonempty list')
     route = []
-    for index, target in enumerate(targets, 1):
+    for index, target in enumerate([data.get('start'), *targets]):
+        label = 'start' if index == 0 else f'target {index}'
         if not isinstance(target, dict) or set(target) != {'x', 'y'}:
-            raise ValueError(f'target {index}: specify exactly x and y')
+            raise ValueError(f'{label}: specify exactly x and y')
         point = []
         for axis in ('x', 'y'):
             value = target[axis]
@@ -26,7 +27,7 @@ def load_route(path, world_frame):
             except OverflowError:
                 valid = False
             if not valid:
-                raise ValueError(f'target {index}: {axis} must be a finite number')
+                raise ValueError(f'{label}: {axis} must be a finite number')
             point.append(float(value))
         route.append(tuple(point))
     return route

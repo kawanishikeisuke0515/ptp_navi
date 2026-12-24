@@ -1,5 +1,6 @@
-# Absolute planar coordinates [m]. Edit these targets before running.
+# Absolute planar coordinates [m]. Edit start and targets before running.
 frame_id: world
+start: {x: 0.0, y: 0.0}
 targets:
   - {x: 1.0, y: 0.0}
   - {x: 1.0, y: 2.0}

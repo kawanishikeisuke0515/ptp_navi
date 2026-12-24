@@ -17,7 +17,7 @@ from path_sequencer.node import PathSequencer
 @pytest.fixture
 def rig(tmp_path):
     route = tmp_path / 'route.yaml'
-    route.write_text('frame_id: world\ntargets: [{x: 1, y: 0}, {x: 2, y: 0}]\n')
+    route.write_text('frame_id: world\nstart: {x: -1, y: 0}\ntargets: [{x: 1, y: 0}, {x: 2, y: 0}]\n')
     action = f'/test_sequence_{os.getpid()}/execute'
     rclpy.init(args=['--ros-args', '-p', f'route_file:={route}', '-p', f'action_name:={action}'])
     server_node = Node('sequence_test_server')
@@ -91,7 +91,7 @@ def rig(tmp_path):
 def test_wait_and_execute_in_order(rig):
     rig.start_client()
     rig.spin_for()
-    assert not rig.seq.done and rig.seq.index == 0 and not rig.seq.pending
+    assert not rig.seq.done and rig.seq.index == 1 and not rig.seq.pending
     rig.start_server()
     rig.wait(lambda: len(rig.handles) == 1)
     rig.spin_for()
@@ -99,6 +99,8 @@ def test_wait_and_execute_in_order(rig):
     rig.pending[0].set_result('success')
     rig.wait(lambda: len(rig.handles) == 2)
     assert [h.request.target.point.x for h in rig.handles] == [1., 2.]
+    assert [h.request.start.point.x for h in rig.handles] == [-1., 1.]
+    assert all(h.request.start.header.frame_id == 'world' for h in rig.handles)
     rig.pending[1].set_result('success')
     rig.wait(lambda: rig.seq.done)
     assert rig.seq.outcome == 'completed' and rig.seq.state == 'IDLE'

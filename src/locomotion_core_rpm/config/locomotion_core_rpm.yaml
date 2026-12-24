@@ -17,8 +17,8 @@ rover_velocity_rpm:
 
 cmd_roboteq_rpm:
   ros__parameters:
-    front_port: /dev/roboteq_1
-    back_port: /dev/roboteq_2
+    front_port: /dev/serial/by-path/platform-3610000.usb-usb-0:2.2:1.0
+    back_port: /dev/serial/by-path/platform-3610000.usb-usb-0:2.4:1.0
     baudrate: 115200
     motor_directions: [-1, -1, -1, -1]
     rpm_timeout_sec: 0.5

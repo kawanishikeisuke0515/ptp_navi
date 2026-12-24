@@ -18,5 +18,4 @@ path_control:
     cross_track_gain: 0.3
     heading_gain: 2.0
     max_angular_speed_rad_s: 0.4
-    init_sample_count: 10
     goal_tolerance_m: 0.15

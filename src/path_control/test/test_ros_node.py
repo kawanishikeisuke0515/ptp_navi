@@ -20,7 +20,7 @@ from path_control.node import PathControl
 
 @pytest.fixture
 def rig():
-    rclpy.init(args=['--ros-args', '-p', 'init_sample_count:=2',
+    rclpy.init(args=['--ros-args',
                      '-p', 'pose_topic:=/test_path/pose',
                      '-p', 'command_topic:=/test_path/cmd',
                      '-p', 'status_topic:=/test_path/status',
@@ -50,8 +50,12 @@ def rig():
                     return
             pytest.fail('ROS Action/topic condition timed out')
 
-        def goal(self, x=2., y=0., frame='world', z=0.):
+        def goal(self, x=2., y=0., frame='world', z=0.,
+                 start=(0., 0.), start_frame='world', start_z=0.):
             request = ExecutePath.Goal()
+            request.start.header.frame_id = start_frame
+            request.start.point.x, request.start.point.y = start
+            request.start.point.z = start_z
             request.target.header.frame_id = frame
             request.target.point.x, request.target.point.y, request.target.point.z = x, y, z
             pending = client.send_goal_async(request)
@@ -72,7 +76,6 @@ def rig():
 
         def drive(self):
             self.pose()
-            self.pose()
             self.wait(lambda: controller.control.state == 'DRIVE')
 
         def result(self, handle, expected, reason):
@@ -80,7 +83,8 @@ def rig():
             self.wait(future.done)
             assert future.result().status == expected
             assert future.result().result.reason == reason
-            self.wait(lambda: statuses and statuses[-1]['state'] == 'IDLE')
+            self.wait(lambda: statuses and statuses[-1]['state'] == 'IDLE' and
+                      statuses[-1]['start'] is None and statuses[-1]['goal'] is None)
             assert controller.control.goal is None
             assert statuses[-1]['start'] is None and statuses[-1]['goal'] is None
 
@@ -109,15 +113,23 @@ def rig():
 def test_idle_invalid_goals_success_and_consecutive_segments(rig):
     assert rig.controller.control.state == 'IDLE'
     rig.pose()
-    assert rig.controller.control.samples == []
+    assert rig.controller.control.goal is None
     assert all(m.linear.x == 0. and m.linear.y == 0. for m in rig.commands)
     for args in [(2., 0., 'wrong'), (math.nan, 0.), (2., 0., 'world', 1.)]:
         assert not rig.goal(*args).accepted
+    for kwargs in ({'start_frame': 'wrong'}, {'start_frame': ''},
+                   {'start': (math.nan, 0.)}, {'start_z': 1.}):
+        assert not rig.goal(**kwargs).accepted
     for target in (2., 3.):
         handle = rig.goal(target)
         assert handle.accepted
         assert not rig.goal(4.).accepted
+        assert rig.controller.control.state == 'IDLE'
+        rig.commands.clear()
+        rig.wait(lambda: rig.commands)
+        assert all(m == Twist() for m in rig.commands)
         rig.drive()
+        assert rig.controller.control.a == (0., 0.)
         rig.commands.clear()
         rig.wait(lambda: rig.commands and rig.commands[-1].linear.x > 0.)
         rig.pose(target)
@@ -126,10 +138,10 @@ def test_idle_invalid_goals_success_and_consecutive_segments(rig):
     assert not rig.controller.set_parameters([Parameter('heading_gain', value=3.)])[0].successful
 
 
-@pytest.mark.parametrize('state', ['INIT', 'DRIVE', 'PAUSE'])
+@pytest.mark.parametrize('state', ['IDLE', 'DRIVE', 'PAUSE'])
 def test_cancel_each_running_state_and_accept_new_goal(rig, state):
     handle = rig.goal()
-    if state != 'INIT':
+    if state != 'IDLE':
         rig.drive()
     if state == 'PAUSE':
         rig.obstacle.publish(Bool(data=True))
@@ -137,7 +149,7 @@ def test_cancel_each_running_state_and_accept_new_goal(rig, state):
     rig.cancel(handle)
     assert rig.commands[-1] == Twist()
     next_handle = rig.goal(3.)
-    assert next_handle.accepted and rig.controller.control.samples == []
+    assert next_handle.accepted and rig.controller.control.state == 'IDLE'
     rig.cancel(next_handle)
 
 
@@ -235,3 +247,30 @@ def test_arrival_before_cancel_keeps_success(rig):
     rig.wait(future.done)
     assert not future.result().goals_canceling
     rig.result(handle, GoalStatus.STATUS_SUCCEEDED, 'goal_reached')
+
+
+@pytest.mark.parametrize('frame, expected, reason', [
+    ('wrong', GoalStatus.STATUS_ABORTED, 'frame_mismatch'),
+    ('world', GoalStatus.STATUS_ABORTED, 'degenerate_path'),
+])
+def test_first_pose_can_abort_while_waiting_in_idle(rig, frame, expected, reason):
+    handle = rig.goal(0.)
+    assert handle.accepted and rig.controller.control.state == 'IDLE'
+    rig.pose(1., frame=frame)
+    rig.result(handle, expected, reason)
+    assert rig.commands[-1] == Twist()
+
+
+def test_explicit_start_is_logged_and_first_pose_tracks_that_line(rig):
+    rig.pose(1., 0.)  # A retained pose alone must not start this segment.
+    handle = rig.goal(3., start=(1., 1.))
+    assert handle.accepted and rig.controller.control.state == 'IDLE'
+    rig.wait(lambda: rig.statuses[-1]['start'] == [1., 1.])
+    assert rig.statuses[-1]['state'] == 'IDLE'
+    assert rig.statuses[-1]['init_samples'] == 0
+    rig.pose(1., 0.)
+    assert rig.controller.control.state == 'DRIVE'
+    rig.commands.clear()
+    rig.wait(lambda: rig.commands and rig.commands[-1].linear.y < 0.)
+    assert rig.controller.control.a == (1., 1.)
+    rig.cancel(handle)

@@ -4,11 +4,15 @@
 
 Actionインターフェース・走行制御・ERROR条件を一つの文書にまとめています。
 
+始点A・終点BをAction Goalで指定する。Goal受付後はIDLEで新規有効Poseを待ち、条件が揃えばDRIVEへ移る。INIT・CANCELINGは設けない。
+
 UWB由来の車体中心Poseから直線経路を追従し、`/rov_cmd_vel`に速度指令を出すROS 2パッケージ。
+
+Action定義を変更したため、既存Clientも再ビルドし、Goalに`start`を追加する。`init_sample_count`は廃止した。
 
 ## 設定・起動
 
-`config/path_control.yaml` でゲイン・速度・トピックを設定する。目的地はAction Goalで指定する。起動時は速度ゼロでGoalを待つ。
+`config/path_control.yaml` でゲイン・速度・トピックを設定する。始点と終点はAction Goalで指定する。起動時は速度ゼロでGoalを待つ。
 
 ```bash
 cd /path/to/ptp_navi
@@ -37,7 +41,7 @@ ros2 launch path_control path_control.launch.py config_file:=/absolute/path/to/p
 
 ZED SDK・公式wrapper、UWBとRoboteqのポート、方位校正、アンカー座標は事前に準備する。
 同じノードを別ターミナルから重複起動しない。
-Goal受付後、センサー起動待ちはINITで停止待機する。受信途絶時は最後の値を保持し、不正入力のみ異常として扱う。
+Goal受付後、新規有効Pose待ちはIDLEで停止待機する。受信途絶時は最後の値を保持し、不正入力のみ異常として扱う。
 
 ```bash
 # モーターを起動せずセンサー・速度指令を確認
@@ -51,14 +55,14 @@ ros2 launch path_control path_control.launch.py start_sensors:=false start_locom
 車輪設定は `locomotion_config:=/absolute/path/to/config.yaml`、
 中心姿勢補正設定は `robot_pose_config:=/absolute/path/to/config.yaml` で指定可能。
 
-Goal受付後の新規有効Poseが10個揃うと走行する。到着・異常・キャンセル後は停止して次のGoalを待つ。
+Goal受付後の最初の新規有効Poseで到着・経路・障害物制限を確認して走行する。指定始点Aは現在位置Pと区別し、走行中固定する。到着・異常・キャンセル後は停止して次のGoalを待つ。
 
 ```bash
 ros2 action send_goal /path_control/execute path_control_interfaces/action/ExecutePath \
-  "{target: {header: {frame_id: world}, point: {x: 2.0, y: 1.0, z: 0.0}}}"
+  "{start: {header: {frame_id: world}, point: {x: 0.0, y: 0.0, z: 0.0}}, target: {header: {frame_id: world}, point: {x: 2.0, y: 1.0, z: 0.0}}}"
 ```
 
-実行中の追加Goalは拒否する。Resultは成功時 `goal_reached`、キャンセル時 `client_cancel`、失敗時は異常理由を返す。Feedbackは配信しない。Clientの終了だけではキャンセルされない。
+Pose待ち中を含め、Goal受付済み・終了処理中の追加Goalは拒否する。Resultは成功時 `goal_reached`、キャンセル時 `client_cancel`、失敗時は異常理由を返す。Feedbackは配信しない。Clientの終了だけではキャンセルされない。
 
 ## トピック
 

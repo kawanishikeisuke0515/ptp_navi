@@ -54,11 +54,14 @@ class PathControl(Node):
         self.get_logger().info('Path control ready: waiting for an Action goal')
 
     def accept_goal(self, request):
-        target = request.target
-        if (self.goal_reserved or target.header.frame_id != self.world_frame or
-                not all(math.isfinite(v) for v in (target.point.x, target.point.y, target.point.z)) or
-                target.point.z != 0.):
+        if self.goal_reserved:
             return GoalResponse.REJECT
+        for point in (request.start, request.target):
+            if (point.header.frame_id != self.world_frame or
+                    not all(math.isfinite(v) for v in
+                            (point.point.x, point.point.y, point.point.z)) or
+                    point.point.z != 0.):
+                return GoalResponse.REJECT
         # Reserve immediately, including the interval before the accepted callback.
         self.goal_reserved = True
         return GoalResponse.ACCEPT
@@ -66,7 +69,9 @@ class PathControl(Node):
     def start_goal(self, handle):
         self.goal_handle = handle
         self.result_future = Future()
-        self.control.start_goal(handle.request.target.point.x, handle.request.target.point.y)
+        self.control.start_goal(
+            (handle.request.start.point.x, handle.request.start.point.y),
+            (handle.request.target.point.x, handle.request.target.point.y))
         self.command_pub.publish(Twist())
         self.publish_status()
         handle.execute()
@@ -84,7 +89,7 @@ class PathControl(Node):
         state, reason = await self.result_future
         if state == 'COMPLETE':
             handle.succeed()
-        elif state == 'CANCELING':
+        elif state == 'CANCELED':
             handle.canceled()
         else:
             handle.abort()
@@ -98,14 +103,15 @@ class PathControl(Node):
 
     def settle_goal(self):
         if (self.result_future is None or self.result_future.done() or
-                self.control.state not in ('COMPLETE', 'ERROR', 'CANCELING')):
+                self.control.result is None):
             return
-        if self.control.state == 'CANCELING' and not self.goal_handle.is_cancel_requested:
+        # ROS Action cancellation must be accepted before marking the handle canceled.
+        if (self.control.result[0] == 'CANCELED' and
+                not self.goal_handle.is_cancel_requested):
             return
         self.command_pub.publish(Twist())
         self.publish_status()
-        reason = 'goal_reached' if self.control.state == 'COMPLETE' else self.control.reason
-        self.result_future.set_result((self.control.state, reason))
+        self.result_future.set_result(self.control.result)
 
     def now(self):
         return self.get_clock().now().nanoseconds / 1e9
@@ -162,7 +168,7 @@ class PathControl(Node):
         self.status_pub.publish(String(data=json.dumps({
             'state': self.control.state, 'reason': self.control.reason,
             'error': self.control.state == 'ERROR',
-            'init_samples': len(self.control.samples), 'start': self.control.a,
+            'init_samples': 0, 'start': self.control.a,
             'goal': self.control.goal,
         }, allow_nan=False)))
 

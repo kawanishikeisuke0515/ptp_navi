@@ -11,7 +11,7 @@ class MotorDriver(Node):
         super().__init__('cmd_roboteq_rpm')
         self.declare_parameters('', [
             ('motor_topic', '/rov/motor_rpm'),
-            ('front_port', '/dev/roboteq_1'), ('back_port', '/dev/roboteq_2'),
+            ('front_port', '/dev/serial/by-path/platform-3610000.usb-usb-0:2.2:1.0'), ('back_port', '/dev/serial/by-path/platform-3610000.usb-usb-0:2.4:1.0'),
             ('baudrate', 115200), ('max_motor_rpm', [0.0] * 4),
             ('motor_directions', [-1, -1, -1, -1]),
             ('command_rate_hz', 20.0), ('rpm_timeout_sec', 0.5)])

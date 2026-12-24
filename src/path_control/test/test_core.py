@@ -5,12 +5,12 @@ from path_control.core import Config, Controller, track
 
 def active(config, now, goal=(2., 0.)):
     controller = Controller(config, now)
-    controller.start_goal(*goal)
+    controller.start_goal((0., 0.), goal)
     return controller
 
 
 def ready(**kwargs):
-    c = active(Config(init_sample_count=2, **kwargs), 0.0, goal=(2.0, 0.0))
+    c = active(Config(**kwargs), 0.0, goal=(2.0, 0.0))
     c.receive(0.0, 0.0, 0.0, 0.0, 0.0)
     c.receive(0.0, 0.0, 0.0, 0.2, 0.2)
     assert c.state == 'DRIVE'
@@ -31,15 +31,20 @@ def test_tracking_geometry_limits_and_overshoot():
     assert track((0, 0), (2, 0), (0, 0, 0), c)[0] == pytest.approx(0.05)
 
 
-def test_init_averages_only_new_samples():
-    c = active(Config(init_sample_count=2), 0.0, goal=(2.0, 0.0))
-    c.receive(0.0, 0.0, 0.0, 0.0, 0.0)
-    for t in [0.05, 0.1, 0.15]:
-        assert c.tick(t) == (0.0, 0.0, 0.0)
-    assert len(c.samples) == 1
-    c.receive(0.2, 0.0, 0.0, 0.2, 0.2)
-    assert c.a == pytest.approx((0.1, 0.0))
-    assert c.tick(0.21)[0] > 0
+def test_explicit_start_is_fixed_and_used_for_cross_track():
+    c = Controller(Config(), 0.)
+    c.receive(1., 1., 0., 0., 0.)
+    c.start_goal((0., 0.), (2., 0.))
+    for t in (.05, .1, .15):
+        assert c.tick(t) == (0., 0., 0.)
+        assert c.state == 'IDLE'
+    with pytest.raises(RuntimeError):
+        c.start_goal((1., 1.), (3., 1.))
+    c.receive(1., 1., 0., .2, .2)
+    assert c.state == 'DRIVE' and c.a == (0., 0.)
+    assert c.tick(.21)[1] > 0
+    c.receive(1.2, .5, 0., .3, .3)
+    assert c.a == (0., 0.)
 
 
 def test_pose_loss_keeps_last_pose_and_path():
@@ -51,24 +56,20 @@ def test_pose_loss_keeps_last_pose_and_path():
     assert c.state == 'DRIVE' and c.pose[0] == 1.0 and (c.a == start)
 
 
-def test_init_waits_without_pose_then_starts_after_samples():
-    c = active(Config(init_sample_count=2), 0.0, goal=(2.0, 0.0))
-    for now in (10.0, 60.0, 3600.0):
-        assert c.tick(now) == (0.0, 0.0, 0.0)
-        assert c.state == 'INIT' and c.reason == ''
-    c.receive(0.0, 0.0, 0.0, 3600.1, 3600.1)
-    assert c.state == 'INIT' and len(c.samples) == 1
-    c.receive(0.0, 0.0, 0.0, 3600.3, 3600.3)
+def test_idle_waits_without_pose_then_starts_after_one_pose():
+    c = active(Config(), 0.)
+    for now in (10., 60., 3600.):
+        assert c.tick(now) == (0., 0., 0.)
+        assert c.state == 'IDLE' and c.goal == (2., 0.)
+    c.receive(0., 0., 0., 3600.1, 3600.1)
     assert c.state == 'DRIVE'
 
 
-def test_init_preserves_samples_across_long_input_gap():
-    c = active(Config(init_sample_count=2), 0.0, goal=(2.0, 0.0))
-    c.receive(0.0, 0.0, 0.0, 0.0, 0.0)
-    assert c.tick(3600.0) == (0.0, 0.0, 0.0)
-    assert c.state == 'INIT' and len(c.samples) == 1
-    c.receive(0.2, 0.0, 0.0, 0.2, 3601.0)
-    assert c.state == 'DRIVE' and c.a == pytest.approx((0.1, 0.0))
+def test_degenerate_path_errors_only_if_actual_pose_is_outside_goal():
+    c = Controller(Config(), 0.)
+    c.start_goal((2., 0.), (2., 0.))
+    c.receive(0., 0., 0., .1, .1)
+    assert c.state == 'ERROR' and c.result == ('ERROR', 'degenerate_path')
 
 
 def test_delayed_goal_pose_can_complete():
@@ -107,7 +108,7 @@ def test_invalid_goal_pose_cannot_complete(stamp, now):
 
 
 def test_coincident_goal_no_division():
-    c = active(Config(init_sample_count=1), 0.0, goal=(0.0, 0.0))
+    c = active(Config(), 0.0, goal=(0.0, 0.0))
     c.receive(0.0, 0.0, 0.0, 0.0, 0.0)
     assert c.state == 'COMPLETE'
     assert c.tick(0.1) == (0.0, 0.0, 0.0)
@@ -131,10 +132,9 @@ def test_next_state_decision_does_not_apply_transition():
     assert c._next_state('failure', reason='frame_mismatch') == ('ERROR', 'frame_mismatch')
     assert c.state == 'DRIVE'
     assert c.a == (0.0, 0.0)
-    assert len(c.samples) == 2
     c.fail('frame_mismatch')
     assert c.state == 'ERROR'
-    assert c.a is None and c.samples == []
+    assert c.a is None
 
 
 def test_external_failure_aborts_until_next_goal_and_terminal_state():
@@ -142,9 +142,9 @@ def test_external_failure_aborts_until_next_goal_and_terminal_state():
     c.fail('frame_mismatch')
     assert c.state == 'ERROR' and c.a is None
     c.receive(0., 0., 0., .3, .3)
-    assert c.state == 'ERROR' and c.samples == []
+    assert c.state == 'ERROR'
     c.idle()
-    c.start_goal(2., 0.)
+    c.start_goal((0., 0.), (2., 0.))
     c.receive(0., 0., 0., .4, .4)
     c.receive(0., 0., 0., .5, .5)
     assert c.state == 'DRIVE'
@@ -207,27 +207,29 @@ def test_goal_during_obstacle_pause_completes(mode):
     assert c.tick(arrival + 0.02) == (0.0, 0.0, 0.0)
     assert c.state == 'COMPLETE'
 
-@pytest.mark.parametrize('positions, expected', [((0.0, 2.0), 'COMPLETE'), ((4.0, 0.0), 'PAUSE')])
+@pytest.mark.parametrize('position, expected', [(2., 'COMPLETE'), (0., 'PAUSE')])
 
-def test_init_arrival_uses_latest_pose_not_average_despite_obstacle(positions, expected):
-    c = active(Config(init_sample_count=2), 0.0, goal=(2.0, 0.0))
-    c.receive_obstacle(True, 0.0)
-    c.receive(positions[0], 0.0, 0.0, 0.1, 0.1)
-    assert c.state == 'INIT'
-    c.receive(positions[1], 0.0, 0.0, 0.2, 0.2)
-    assert c.state == expected
-    assert c.a == (sum(positions) / 2, 0.0)
-    assert c.tick(0.21) == (0.0, 0.0, 0.0)
+def test_first_pose_arrival_uses_actual_position_despite_obstacle(position, expected):
+    c = active(Config(), 0., goal=(2., 0.))
+    c.receive_obstacle(True, 0.)
+    assert c.state == 'IDLE'
+    c.receive(position, 0., 0., .1, .1)
+    assert c.state == expected and c.a == (0., 0.)
+    assert c.tick(.21) == (0., 0., 0.)
 
 
-def test_obstacle_during_init_blocks_start_and_keeps_initial_average():
-    c = active(Config(init_sample_count=2), 0.0, goal=(2.0, 0.0))
-    c.receive_obstacle(True, 0.0)
-    c.receive(0.0, 0.0, 0.0, 0.1, 0.1)
-    c.receive(0.2, 0.0, 0.0, 0.2, 0.2)
-    assert c.state == 'PAUSE' and c.a == pytest.approx((0.1, 0.0))
+def test_obstacle_while_waiting_blocks_drive_and_keeps_specified_start():
+    c = active(Config(), 0.)
+    c.receive_obstacle(True, 0.)
+    c.receive_obstacle(False, .1)
+    c.receive_obstacle(False, 1.2)
+    assert c.state == 'IDLE'  # Clearing alone cannot start a run.
+    c.receive_obstacle(True, 1.3)
+    c.receive(.2, 0., 0., 1.4, 1.4)
+    assert c.state == 'PAUSE' and c.a == (0., 0.)
 
-@pytest.mark.parametrize('kwargs', [{'path_speed_m_s': math.nan}, {'control_rate_hz': 0.0}, {'init_sample_count': 2.5}, {'min_linear_speed_m_s': 1.0}, {'goal_tolerance_m': -1.0}])
+
+@pytest.mark.parametrize('kwargs', [{'path_speed_m_s': math.nan}, {'control_rate_hz': 0.0}, {'min_linear_speed_m_s': 1.0}, {'goal_tolerance_m': -1.0}])
 
 def test_invalid_config(kwargs):
     params = dict()
@@ -315,24 +317,44 @@ def test_invalid_groups_require_valid_groups_before_motion_can_resume():
     c.receive_obstacle_groups([], 0.51, 0.51)
     assert c.state == 'ERROR'
     c.idle()
-    c.start_goal(2., 0.)
+    c.start_goal((0., 0.), (2., 0.))
     c.receive(0.0, 0.0, 0.0, 0.52, 0.52)
     c.receive(0.0, 0.0, 0.0, 0.53, 0.53)
     assert c.state == 'DRIVE'
 
 
-def test_idle_waits_for_goal_and_cancel_freezes_terminal_state():
-    c = Controller(Config(init_sample_count=1), 0.)
+@pytest.mark.parametrize('state', ['IDLE', 'DRIVE', 'PAUSE'])
+def test_cancel_freezes_result_without_canceling_state(state):
+    c = Controller(Config(), 0.)
     c.receive(0., 0., 0., .1, .1)
-    assert c.state == 'IDLE' and c.goal is None and c.samples == []
-    assert c.tick(100.) == (0., 0., 0.)
-    c.start_goal(2., 0.)
-    assert c.state == 'INIT' and c.samples == []
-    assert c.cancel()
-    c.receive(2., 0., 0., 101., 101.)
+    c.fail('frame_mismatch')
+    assert c.state == 'IDLE' and c.goal is None and c.result is None
+    c.start_goal((0., 0.), (2., 0.))
+    if state != 'IDLE':
+        c.receive(0., 0., 0., .2, .2)
+    if state == 'PAUSE':
+        c.receive_obstacle(True, .3)
+    assert c.state == state and c.cancel()
+    assert not c.cancel()
+    c.receive(2., 0., 0., .4, .4)
     c.fail('invalid_quaternion')
-    assert c.state == 'CANCELING' and c.tick(102.) == (0., 0., 0.)
+    assert c.state == 'IDLE' and c.tick(.5) == (0., 0., 0.)
+    assert c.result == ('CANCELED', 'client_cancel')
+    with pytest.raises(RuntimeError):
+        c.start_goal((0., 0.), (3., 0.))
     c.idle()
-    c.start_goal(3., 0.)
-    c.receive(0., 0., 0., 103., 103.)
-    assert c.state == 'DRIVE' and c.goal == (3., 0.)
+    c.start_goal((1., 0.), (3., 0.))
+    c.receive(0., 0., 0., .6, .6)
+    assert c.a == (1., 0.) and c.goal == (3., 0.)
+
+
+def test_failure_while_waiting_aborts_and_success_rejects_late_cancel():
+    c = active(Config(), 0.)
+    c.fail('invalid_quaternion')
+    assert c.result == ('ERROR', 'invalid_quaternion') and not c.cancel()
+    c.idle()
+    c.start_goal((0., 0.), (2., 0.))
+    c.receive(2., 0., 0., .1, .1)
+    assert c.result == ('COMPLETE', 'goal_reached') and not c.cancel()
+    c.fail('frame_mismatch')
+    assert c.result == ('COMPLETE', 'goal_reached')

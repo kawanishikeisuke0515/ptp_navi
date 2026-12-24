@@ -12,7 +12,6 @@ class Config:
     cross_track_gain: float = 0.3
     heading_gain: float = 2.0
     max_angular_speed_rad_s: float = 0.4
-    init_sample_count: int = 10
     goal_tolerance_m: float = 0.15
     obstacle_repulsion_gain: float = 0.12
     obstacle_repulsion_exponent: float = 2.0
@@ -25,8 +24,6 @@ class Config:
                 raise ValueError(f'{f.name} must be finite')
             if value <= 0:
                 raise ValueError(f'{f.name} must be positive')
-        if not isinstance(self.init_sample_count, int):
-            raise ValueError('init_sample_count must be an integer')
         if self.min_linear_speed_m_s > self.max_linear_speed_m_s:
             raise ValueError('minimum speed exceeds maximum')
 
@@ -73,7 +70,7 @@ class Controller:
         self.state = 'IDLE'
         self.reason = ''
         self.goal = None
-        self.samples = []
+        self.result = None
         self.a = None
         self.pose = None
         self.stamp = None
@@ -84,20 +81,20 @@ class Controller:
         self.obstacle_detected = False
         self.obstacle_clear_started = None
 
-    def start_goal(self, x, y):
-        """Begin one segment using only poses received after acceptance."""
-        if self.state != 'IDLE':
+    def start_goal(self, start, goal):
+        """Store a fixed segment, waiting in IDLE for a new valid pose."""
+        if self.goal is not None or self.state != 'IDLE' or self.result is not None:
             raise RuntimeError('a goal is already active')
-        if not all(math.isfinite(v) for v in (x, y)):
-            raise ValueError('goal must be finite')
-        self.goal = (x, y)
-        self.samples.clear()
-        self.a = None
-        self.state, self.reason = 'INIT', ''
+        if len(start) != 2 or len(goal) != 2 or not all(
+                math.isfinite(v) for v in (*start, *goal)):
+            raise ValueError('start and goal must be finite planar coordinates')
+        self.a, self.goal = tuple(start), tuple(goal)
+        self.reason = ''
 
     def cancel(self):
-        if self.state in ('INIT', 'DRIVE', 'PAUSE'):
-            self.state, self.reason = 'CANCELING', 'client_cancel'
+        if self.goal is not None and self.result is None:
+            self.result = ('CANCELED', 'client_cancel')
+            self.state, self.reason = 'IDLE', ''
             return True
         return False
 
@@ -106,7 +103,7 @@ class Controller:
         self.state, self.reason = 'IDLE', ''
         self.goal = None
         self.a = None
-        self.samples.clear()
+        self.result = None
 
     def fail(self, reason):
         """Accept an error notification, including errors from the ROS adapter."""
@@ -117,7 +114,7 @@ class Controller:
 
         Events: failure, timer, valid_pose (before storage), pose (after storage), obstacle.
         """
-        if self.state in ('IDLE', 'COMPLETE', 'ERROR', 'CANCELING'):
+        if self.goal is None or self.result is not None:
             return self.state, self.reason
         if event == 'failure':
             return 'ERROR', reason
@@ -130,15 +127,16 @@ class Controller:
         obstacle_reason = ('obstacle_detected' if self.obstacle_detected else 'obstacle_clearing')
 
         # Newly received validated poses can complete a run; arrival precedes pauses.
-        if event == 'pose' and (
-                self.state in ('DRIVE', 'PAUSE') or
-                (self.state == 'INIT' and len(self.samples) >= self.c.init_sample_count)):
+        if event == 'pose':
             if math.hypot(self.goal[0] - self.pose[0],
                           self.goal[1] - self.pose[1]) <= self.c.goal_tolerance_m:
                 return 'COMPLETE', ''
 
-        if self.state == 'INIT':
-            if event == 'pose' and len(self.samples) >= self.c.init_sample_count:
+        if self.state == 'IDLE':
+            if event == 'pose':
+                if math.hypot(self.goal[0] - self.a[0],
+                              self.goal[1] - self.a[1]) < 1e-9:
+                    return 'ERROR', 'degenerate_path'
                 if obstacle_blocked:
                     return 'PAUSE', obstacle_reason
                 return 'DRIVE', self.reason
@@ -166,19 +164,12 @@ class Controller:
 
     def _transition_to(self, next_state, reason, now=None):
         """Apply a decision and maintain the data associated with each state."""
-        previous = self.state
         self.state, self.reason = next_state, reason
-        # Repeated failures must also clear initialization data.
         if next_state == 'ERROR':
-            self.samples.clear()
             self.a = None
-        elif next_state != previous:
-            if next_state == 'INIT':
-                self.samples.clear()
-                self.a = None
-            if previous == 'INIT' and next_state in ('DRIVE', 'COMPLETE', 'PAUSE'):
-                self.a = tuple(sum(p[i] for p in self.samples) / len(self.samples)
-                               for i in (0, 1))
+            self.result = ('ERROR', reason)
+        elif next_state == 'COMPLETE':
+            self.result = ('COMPLETE', 'goal_reached')
 
     def _clock(self, now):
         if now < self.last_now:
@@ -199,7 +190,7 @@ class Controller:
 
     def receive(self, x, y, yaw, stamp, now):
         self.tick(now)
-        if self.state in ('COMPLETE', 'ERROR', 'CANCELING'):
+        if self.result is not None:
             return False
         if not all(math.isfinite(v) for v in (x, y, yaw, stamp)):
             self.fail('nonfinite_pose')
@@ -213,8 +204,6 @@ class Controller:
         self._transition_to(*self._next_state('valid_pose', now), now=now)
         self.pose = (x, y, yaw)
         self.stamp = stamp
-        if self.state == 'INIT':
-            self.samples.append((x, y))
         self._transition_to(*self._next_state('pose', now), now=now)
         return True
 

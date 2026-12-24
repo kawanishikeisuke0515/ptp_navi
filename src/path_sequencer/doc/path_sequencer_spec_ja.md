@@ -1,6 +1,8 @@
 # Path Sequencer 仕様書
 
-ステータス：初期実装の仕様。
+ステータス：始点指定に対応した実装仕様（2026-12-23）。
+
+Path Controlの[始点指定仕様](../../path_control/docs/path_control_parameters_ja.md)に対応し、各Goalに始点Aと終点Bを渡す。
 
 ## 目的
 
@@ -10,6 +12,8 @@ Path Controllerが1地点への走行を担当し、Path Sequencerが座標の�
 まずは単純な順次実行を対象とし、エラーモード、タイムアウト、自動リトライは設けない。
 
 ## 目標座標
+
+経路は先頭始点`start`と、順序付きの目標座標列`targets`で指定する。先頭区間は`start`→`targets[0]`、後続区間は`targets[i-1]`→`targets[i]`とする。後続の始点に実際の停止位置やPoseを使わない。
 
 目標は順序付きの座標列とする。先頭から1件ずつ実行し、同時に複数の目標を送信しない。
 現在の目標への到着が確認できたときだけ、次の目標へ進む。
@@ -22,6 +26,7 @@ Path Controllerが1地点への走行を担当し、Path Sequencerが座標の�
 
 ```yaml
 frame_id: world
+start: {x: 0.0, y: 0.0}
 targets:
   - {x: 1.0, y: 0.0}
   - {x: 1.0, y: 2.0}
@@ -30,7 +35,7 @@ targets:
 
 ROSノードの起動を実行開始とし、別の開始操作は設けない。
 起動時にYAMLファイルを読み込み、全目標の座標を検証してから先頭の目標を送信する。
-各目標の`x`と`y`は必須とし、有限の数値を要求する。
+`start`と各目標の`x`・`y`は必須とし、有限の数値を要求する。
 キーの欠落、数値以外の値（真偽値を含む）、NaN、無限大は不正な座標として扱う。
 不正な座標が1件でもあれば、該当箇所と理由をエラー出力し、目標を送信せずシーケンサープロセスを異常終了する。
 この終了のための`ERROR`状態は設けない。
@@ -104,11 +109,10 @@ ROSノードの起動を実行開始とし、別の開始操作は設けない�
 - Path Controller内部の異常時停止処理は維持する。
 
 既存の接続先は`/path_control/execute`、型は
-`path_control_interfaces/action/ExecutePath`。目標は`geometry_msgs/PointStamped`で渡す。
-現在のActionには成功・異常終了・キャンセルの結果があるが、本仕様書はそのインターフェース変更を確定するものではない。
+`path_control_interfaces/action/ExecutePath`。始点と終点はそれぞれGoalの`start`・`target`（`geometry_msgs/PointStamped`）で渡す。両方に共通の`frame_id`を設定し、zは0、stampは未使用とする。
+Actionには成功・異常終了・キャンセルの結果がある。
 
-現行Path Controllerを使う場合、各地点で停止し、次の目標ごとに新規の有効Poseを10個収集して始点を決める
-（現行設定の`init_sample_count: 10`）。地点間を停止せず通過する走行は対象としない。
+各地点で停止し、次のGoal受付後はPath ControllerがIDLEで新規有効Poseを1個待つ。始点の平均取得は行わない。地点間を停止せず通過する走行は対象としない。
 
 ## 終了結果と進捗管理
 

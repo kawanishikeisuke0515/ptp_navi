@@ -14,7 +14,7 @@ def test_segments_missing_stale_and_raw_samples(tmp_path):
     store = LogStore(tmp_path, {}, stale_after_sec=.5)
     store.timeline(1, 1)
     for tick, a in enumerate([(1, 2), (1, 2), None, (1, 2)], 2):
-        values = dict(state='INIT', start_x=a[0] if a else None,
+        values = dict(state='IDLE', start_x=a[0] if a else None,
                       start_y=a[1] if a else None, raw_json='{}')
         store.record('status', values, tick, tick)
     store.record('cmd_vel', dict(linear_x=.1, linear_y=0, angular_z=.2), 8, 8)
